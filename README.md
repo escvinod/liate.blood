@@ -1,8 +1,17 @@
+<div align="center">
+
 # liate.blood
 
-### A code-first AI agent studio written in Blood
+**A code-first AI agent studio written in [Blood](https://github.com/anomalyco/blood).**
 
-`L[llm] · I[integration] · A[agent] · T[tools] · E[environment]`
+[Quickstart](#quickstart) · [Benchmarks](bench/BLOOD_VS_CPP.md) · [Agent spec](#define-an-agent-agentjson--agent_namejson-or-agentblood--agent_nameblood) · [CLI & MCP](#cli-targetliateexe) · [Hub](hub/agents) · [Roadmap](ROADMAP.md)
+
+</div>
+
+> [!WARNING]
+> **liate.blood is early beta (`0.6.1`)** and will change a lot, with no backward compatibility before `1.0`. It targets [Blood](https://github.com/anomalyco/blood) `0.0.28` (`caps: []`, `0` `unsafe`). Outbound HTTPS uses OS `curl` locally and Cloudflare Workers' audited `fetch()` at the edge — never Blood's unaudited `pkg/tls`.
+
+Open-source, self-hosted AI agent studio **built for FDEs and AI Agent Builders** (`Liate 2027 · v0.6.1 · ReWritten in Blood`). Declare agents in 5-line **L·I·A·T·E** (`llm` · `integration` · `agent` · `tools` · `environment`), bring your own **Mastra, Vercel Eve, LangGraph, or A2A v1.0** agent, run everything on a `268.9 KiB` raw / `97.5 KiB` gz zero-import Cloudflare Wasm core or a `2.02 MiB` local binary with 40 MCP tools, and share read-only Agent Pages with clients — `0` telemetry, `0` per-agent `node_modules`.
 
 <p>
   <a href="https://docs.liate.dev"><img src="https://img.shields.io/badge/Docs_Powered_by-Mintlify_(docs.liate.dev)-white?logo=mintlify&logoColor=18E299&labelColor=black&style=flat-square" alt="Docs Powered by Mintlify"></a>
@@ -25,9 +34,6 @@
 > **#2 Selected for Exa.ai Startup Program** — Neural Web Search & Retrieval Infrastructure  
 > **#3 Selected for Mintlify OSS Program** — Official OSS Partner · Docs Powered by Mintlify  
 > Built solo by **[Esc Vinod](https://github.com/escvinod)** (`@escvinod`) · Bengaluru, India  
-
-> **Liate 2027 (`v0.6.1`) — ReWritten in Blood.**  
-> 1-click Cloudflare workspace for headless AI agents. Bring any Mastra, Vercel Eve, LangGraph, or A2A v1.0 agent — or write 5-line **L·I·A·T·E** agents — and share read-only Agent Pages with clients. Powered by `caps: []` [Blood](https://github.com/anomalyco/blood) `0.0.28` (`268.9 KiB` raw / `97.5 KiB` gz Wasm · `2.02 MiB` CLI + 40-tool MCP · `0` telemetry · `0` `unsafe` · `0` unaudited `pkg/tls`).
 
 Every agent follows the 5-layer **LIATE** architecture:
 
