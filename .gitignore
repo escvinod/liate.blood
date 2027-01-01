@@ -10,6 +10,8 @@ hub/
 *.tmp
 node_modules/
 .wrangler/
+.liate/
+studio/engine/.liate/
 targets/cloudflare/public/
 .env
 .env.*

@@ -1,7 +1,32 @@
 # liate.blood
 
-> **A code-first AI agent studio written in Blood.**  
-> **Liate 2027 (`v0.6.1`) — ReWritten in Blood.** 1-click Cloudflare workspace for headless AI agents powered by [Blood](https://github.com/anomalyco/blood) `0.0.28` (MIT) with a `268.9 KiB` zero-import Wasm core (`caps: []`), a `2.02 MiB` native CLI + 40-tool MCP server, **BYOA via A2A v1.0** (Mastra, Vercel Eve, LangGraph, ADK), and 5-line **L·I·A·T·E** agents (`llm` · `integration` · `agent` · `tools` · `environment`). `0` telemetry · `0` Rust · `0` `unsafe` · `0` hardcoded models · `0` unaudited `pkg/tls`.
+### A code-first AI agent studio written in Blood
+
+`L[llm] · I[integration] · A[agent] · T[tools] · E[environment]`
+
+<p>
+  <a href="https://docs.liate.dev"><img src="https://img.shields.io/badge/Docs_Powered_by-Mintlify_(docs.liate.dev)-white?logo=mintlify&logoColor=18E299&labelColor=black&style=flat-square" alt="Docs Powered by Mintlify"></a>
+  <a href="https://github.com/escvinod/liate.blood/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-white?labelColor=black&style=flat-square" alt="License: MIT"></a>
+  <a href="https://sarvam.ai"><img src="https://raw.githubusercontent.com/escvinod/liate.blood/main/assets/sarvam-badge.svg" alt="Powered by Sarvam AI Startup Program"></a>
+  <a href="https://exa.ai"><img src="https://raw.githubusercontent.com/escvinod/liate.blood/main/assets/exa-badge.svg" alt="Powered by Exa.ai Startup Program"></a>
+  <a href="https://mintlify.com"><img src="https://raw.githubusercontent.com/escvinod/liate.blood/main/assets/mintlify-badge.svg" alt="Powered by Mintlify OSS Program"></a>
+  <a href="https://github.com/escvinod/liate.blood/releases/tag/v0.6.1"><img src="https://img.shields.io/badge/version-v0.6.1-white?labelColor=black&style=flat-square" alt="v0.6.1"></a>
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.28-white?labelColor=black&style=flat-square" alt="Blood 0.0.28"></a>
+  <img src="https://img.shields.io/badge/Wasm-97.5_KiB_gz_(0_imports)-white?labelColor=black&style=flat-square" alt="Wasm 97.5 KiB gzip, 0 imports">
+  <img src="https://img.shields.io/badge/Telemetry-0-white?labelColor=black&style=flat-square" alt="0 telemetry">
+</p>
+
+<p>
+  <a href="spec/LIATE_JSON.md"><img src="https://img.shields.io/badge/Agent_Architecture-AUM_(Agent_Unified_Module)-white?labelColor=black&style=flat-square" alt="Agent Unified Module (AUM)"></a>
+  <a href="#measured-scoreboard-blood-0028-excl-llm-api-latency"><img src="https://img.shields.io/badge/Core_Runtime_Engine-OM_(Orchestration_Module)-white?labelColor=black&style=flat-square" alt="Core Runtime Engine: OM (Orchestration Module)"></a>
+</p>
+
+> **#1 Selected for Sarvam AI Startup Program 2026** <sup>IN</sup> — Indic AI Infrastructure  
+> **#2 Selected for Exa.ai Startup Program** — Neural Web Search & Retrieval Infrastructure  
+> **#3 Selected for Mintlify OSS Program** — Official OSS Partner · Docs Powered by Mintlify  
+
+> **Liate 2027 (`v0.6.1`) — ReWritten in Blood.**  
+> 1-click Cloudflare workspace for headless AI agents. Bring any Mastra, Vercel Eve, LangGraph, or A2A v1.0 agent — or write 5-line **L·I·A·T·E** agents — and share read-only Agent Pages with clients. Powered by `caps: []` [Blood](https://github.com/anomalyco/blood) `0.0.28` (`268.9 KiB` raw / `97.5 KiB` gz Wasm · `2.02 MiB` CLI + 40-tool MCP · `0` telemetry · `0` `unsafe` · `0` unaudited `pkg/tls`).
 
 Every agent follows the 5-layer **LIATE** architecture:
 
@@ -17,6 +42,67 @@ llm  ->  integration  ->  agent  ->  tools  ->  environment
 
 > **Naming rule:** Individual agents are `<agent_name>.json`, `agent.json`, `<agent_name>.blood`, or `agent.blood`. Root `liate.json` is strictly the Git-native multi-agent deploy manifest (`"agents": [...]`).  
 > *Pre-alpha Blood `0.0.28`. Outbound HTTPS uses system `curl` (OS TLS, with Windows Schannel offline-revocation best-effort retry) locally and Cloudflare Workers' audited `fetch()` TLS at the edge — never Blood's unaudited `pkg/tls`.*
+
+## Define an Agent (`agent.json` / `<agent_name>.json` or `agent.blood` / `<agent_name>.blood`)
+
+Every agent declares the exact same 5-layer **L·I·A·T·E** spine (`llm` · `integration` · `agent` · `tools` · `environment`), parsed by **AUM** (`src/aum/`) and executed by **OM** (`src/om/`):
+
+### JSON (`agent.json` or `<agent_name>.json` — AUM `v1.0`)
+
+```json
+{
+  "specVersion": "1.0",
+  "llm": { "fast": "cloudflare/auto", "default": "cloudflare/auto" },
+  "integration": { "memory": "sessions/heart" },
+  "agent": {
+    "name": "heart",
+    "version": "0.6.1",
+    "intent": "You are a concise headless AI agent running on LIATE. Reply in one short sentence.",
+    "maxSteps": 4,
+    "strategy": "react"
+  },
+  "tools": [],
+  "environment": { "target": "cloudflare-workers", "CLOUDFLARE_API_TOKEN": "$CLOUDFLARE_API_TOKEN" }
+}
+```
+
+### Pure Blood (`agent.blood` or `<agent_name>.blood`)
+
+```blood
+pub fn llm() -> liate.llm.Spec {
+    liate.llm.Spec.new()
+        .with_budget(12, 60_000)
+        .with_model(liate.llm.ModelSpec.sarvam("fast", liate.llm.MODEL_AUTO))
+}
+
+pub fn integration() -> liate.integration.Integrations {
+    liate.integration.Integrations.new().context("repo-instructions", "instructions.md")
+}
+
+pub fn agent() -> liate.agent.Agent {
+    liate.agent.Agent.new("repo-analyst")
+        .with_guardrails(liate.agent.Guardrails.new().on_input(.BlockSecrets).approve_tool("files.write", .Human))
+}
+
+pub fn tools() -> liate.tools.Registry {
+    liate.tools.Registry.new().add_mcp_http("exa", "https://mcp.exa.ai")
+}
+
+pub fn environment() -> liate.environment.Environment {
+    liate.environment.Environment.sandbox().allow_read("./").allow_host("api.sarvam.ai").allow_host("mcp.exa.ai")
+}
+```
+
+Run either format with the exact same engine:
+
+```sh
+./target/liate.exe check examples/a2a_agent/agent.json
+./target/liate.exe run   examples/a2a_agent/agent.json --input "Say hi in one short sentence."
+./target/liate.exe check examples/repo_analyst/agent.blood
+./target/liate.exe graph examples/repo_analyst/agent.blood
+```
+
+See [examples/a2a_agent/agent.json](examples/a2a_agent/agent.json) and [examples/repo_analyst/agent.blood](examples/repo_analyst/agent.blood) for complete manifests.
 
 ## Measured Scoreboard (Blood `0.0.28`, excl. LLM API latency)
 
