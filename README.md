@@ -24,6 +24,7 @@
 > **#1 Selected for Sarvam AI Startup Program 2026** <sup>IN</sup> — Indic AI Infrastructure  
 > **#2 Selected for Exa.ai Startup Program** — Neural Web Search & Retrieval Infrastructure  
 > **#3 Selected for Mintlify OSS Program** — Official OSS Partner · Docs Powered by Mintlify  
+> Built solo by **[Esc Vinod](https://github.com/escvinod)** (`@escvinod`) · Bengaluru, India  
 
 > **Liate 2027 (`v0.6.1`) — ReWritten in Blood.**  
 > 1-click Cloudflare workspace for headless AI agents. Bring any Mastra, Vercel Eve, LangGraph, or A2A v1.0 agent — or write 5-line **L·I·A·T·E** agents — and share read-only Agent Pages with clients. Powered by `caps: []` [Blood](https://github.com/anomalyco/blood) `0.0.28` (`268.9 KiB` raw / `97.5 KiB` gz Wasm · `2.02 MiB` CLI + 40-tool MCP · `0` telemetry · `0` `unsafe` · `0` unaudited `pkg/tls`).
@@ -232,4 +233,4 @@ liate.blood/
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — Copyright (c) 2026-2027 [Esc Vinod](https://github.com/escvinod). See [LICENSE](LICENSE).
