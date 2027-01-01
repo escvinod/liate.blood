@@ -1,6 +1,6 @@
 .blood/
+.backup/
 target/
-hub/
 *.db
 *.db-wal
 *.db-shm

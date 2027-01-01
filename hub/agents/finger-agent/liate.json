@@ -1,0 +1,33 @@
+{
+  "llm": {
+    "default": "sarvam/sarvam-105b"
+  },
+  "integration": {
+    "memory": "sessions/finger-agent"
+  },
+  "agent": {
+    "name": "finger-agent",
+    "version": "0.1.0",
+    "intent": "Windows Hello biometric verification agent for Liate. Verifies the signed-in laptop user via the official OS fingerprint/Windows Hello prompt and binds actions to the verified device identity.",
+    "maxSteps": 5,
+    "skills": [
+      "C:\\Users\\vinod\\OneDrive\\Desktop\\OpenLiate\\liate.cpp\\hub\\agents\\finger-agent\\skills.md"
+    ]
+  },
+  "tools": {
+    "finger_sensor": {
+      "command": "python",
+      "args": [
+        "C:\\Users\\vinod\\OneDrive\\Desktop\\OpenLiate\\liate.cpp\\hub\\agents\\finger-agent\\finger_mcp.py"
+      ],
+      "tools": [
+        "check_fingerprint_sensor",
+        "verify_fingerprint",
+        "get_device_identity"
+      ]
+    }
+  },
+  "environment": {
+    "SARVAM_API_KEY": "$SARVAM_API_KEY"
+  }
+}

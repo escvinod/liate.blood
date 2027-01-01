@@ -1,0 +1,27 @@
+{
+  "L": "sarvam/sarvam-105b",
+  "I": {
+    "memory": "sessions/memory"
+  },
+  "A": {
+    "name": "time-agent",
+    "intent": "You are a time analyst. When asked about time in India or IST, you MUST pass timezone='Asia/Kolkata' to get_current_time.",
+    "skills": [
+      "./skills.md"
+    ]
+  },
+  "T": {
+    "tool": {
+      "command": "uvx",
+      "args": [
+        "mcp-server-time"
+      ],
+      "tools": [
+        "get_current_time"
+      ]
+    }
+  },
+  "E": {
+    "SARVAM_API_KEY": "$SARVAM_API_KEY"
+  }
+}
