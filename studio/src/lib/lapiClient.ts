@@ -278,6 +278,49 @@ export class LapiClient {
           : {};
       const mergedKeys = { ...explicitRuntimeKeys, ...payloadKeys };
 
+      const fallbackSpec: Record<string, unknown> = {
+        specVersion: '1.0',
+        L: modelTag || 'sarvam/sarvam-105b',
+        I: {
+          ...(trimmedIntent
+            ? { system: `You are ${params.agentName || 'LiateAgent'}. ${trimmedIntent}` }
+            : {}),
+        },
+        A: {
+          name: params.agentName || 'LiateAgent',
+          ...(trimmedIntent ? { intent: trimmedIntent } : {}),
+          ...(typeof params.maxTurns === 'number' ? { maxSteps: params.maxTurns } : {}),
+        },
+        T: {},
+        E: {},
+      };
+      const normalizeAgentBlock = (rawA: unknown): unknown => {
+        if (!rawA || typeof rawA !== 'object' || Array.isArray(rawA)) return rawA;
+        const obj = { ...(rawA as Record<string, unknown>) };
+        if (typeof obj.skills === 'string') {
+          obj.skills = obj.skills.trim() ? [obj.skills.trim()] : [];
+        }
+        return obj;
+      };
+      const localSpec: Record<string, unknown> =
+        params.spec && typeof params.spec === 'object'
+          ? {
+              specVersion: '1.0',
+              ...(params.spec.L !== undefined ? { L: params.spec.L } : { L: modelTag || 'sarvam/sarvam-105b' }),
+              ...(params.spec.I !== undefined ? { I: params.spec.I } : fallbackSpec.I),
+              ...(params.spec.A !== undefined ? { A: normalizeAgentBlock(params.spec.A) } : fallbackSpec.A),
+              ...(params.spec.T !== undefined ? { T: params.spec.T } : { T: {} }),
+              ...(params.spec.E !== undefined ? { E: params.spec.E } : { E: {} }),
+            }
+          : fallbackSpec;
+
+      const hasExplicitSpec =
+        parsedPayload.spec !== undefined ||
+        parsedPayload.module !== undefined ||
+        parsedPayload.path !== undefined ||
+        parsedPayload.L !== undefined ||
+        parsedPayload.llm !== undefined;
+
       const requestBody = isFullRemoteUrl
         ? {
             ...remoteSpec,
@@ -291,6 +334,7 @@ export class LapiClient {
             agent: params.agentName,
             endpoint: params.endpoint,
             method: params.method,
+            ...(!hasExplicitSpec ? { spec: localSpec } : {}),
             ...parsedPayload,
             ...(modelTag ? { modelTag } : {}),
             ...(trimmedIntent

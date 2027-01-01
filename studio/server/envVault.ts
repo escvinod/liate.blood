@@ -3,10 +3,13 @@
 // Raw secret values are NEVER returned to the browser — only masked previews.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { LIATE_ROOT } from './mcp';
 
+export const GLOBAL_LIATE_ENV_PATH = path.join(os.homedir(), '.liate', '.env');
 export const LIATE_ENV_VAULT_PATH = path.join(LIATE_ROOT, '.liate', '.env');
+export const ROOT_ENV_PATH = path.join(LIATE_ROOT, '.env');
 export const LIATE_ENV_VAULT_REL = '.liate/.env';
 
 const VALID_KEY_RE = /^[A-Z_][A-Z0-9_]*$/;
@@ -14,7 +17,7 @@ const VALID_KEY_RE = /^[A-Z_][A-Z0-9_]*$/;
 export interface VaultEnvEntry {
   key: string;
   masked: string;
-  source: 'workspace';
+  source: 'global' | 'workspace';
 }
 
 export function normalizeEnvKey(raw: string): string {
@@ -59,23 +62,19 @@ export function maskSecretValue(value: string): string {
   return `${value.slice(0, 4)}••••${value.slice(-4)}`;
 }
 
-function readRawLines(): string[] {
-  if (!existsSync(LIATE_ENV_VAULT_PATH)) return [];
-  const text = readFileSync(LIATE_ENV_VAULT_PATH, 'utf8');
+function readRawLinesFrom(filePath: string): string[] {
+  if (!existsSync(filePath)) return [];
+  const text = readFileSync(filePath, 'utf8');
   return text.split(/\r?\n/);
 }
 
-function writeRawLines(lines: string[]) {
-  const dir = path.dirname(LIATE_ENV_VAULT_PATH);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  const normalized = lines.join('\n').replace(/\n*$/, '\n');
-  writeFileSync(LIATE_ENV_VAULT_PATH, normalized, { encoding: 'utf8', mode: 0o600 });
+function readRawLines(): string[] {
+  return readRawLinesFrom(LIATE_ENV_VAULT_PATH);
 }
 
-/** Server-only helper: returns full unmasked map for server-side header injection. */
-export function readVaultEnvMap(): Record<string, string> {
+function parseEnvFile(filePath: string): Record<string, string> {
   const map: Record<string, string> = {};
-  for (const line of readRawLines()) {
+  for (const line of readRawLinesFrom(filePath)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const eq = line.indexOf('=');
@@ -88,19 +87,44 @@ export function readVaultEnvMap(): Record<string, string> {
   return map;
 }
 
+function writeRawLines(lines: string[]) {
+  const dir = path.dirname(LIATE_ENV_VAULT_PATH);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const normalized = lines.join('\n').replace(/\n*$/, '\n');
+  writeFileSync(LIATE_ENV_VAULT_PATH, normalized, { encoding: 'utf8', mode: 0o600 });
+}
+
+/**
+ * Server-only helper: returns merged unmasked map for server-side injection.
+ * Priority: ~/.liate/.env (system-level) < <repo>/.env < <repo>/.liate/.env (workspace).
+ */
+export function readVaultEnvMap(): Record<string, string> {
+  return {
+    ...parseEnvFile(GLOBAL_LIATE_ENV_PATH),
+    ...parseEnvFile(ROOT_ENV_PATH),
+    ...parseEnvFile(LIATE_ENV_VAULT_PATH),
+  };
+}
+
 /** Safe for browser responses: returns key names and masked previews only. */
 export function listVaultEnvKeys(): {
   ok: true;
   path: string;
   entries: VaultEnvEntry[];
 } {
-  const map = readVaultEnvMap();
-  const entries: VaultEnvEntry[] = Object.keys(map)
+  const globalMap = parseEnvFile(GLOBAL_LIATE_ENV_PATH);
+  const rootMap = parseEnvFile(ROOT_ENV_PATH);
+  const workspaceMap = parseEnvFile(LIATE_ENV_VAULT_PATH);
+  const merged: Record<string, { val: string; source: 'global' | 'workspace' }> = {};
+  for (const [k, v] of Object.entries(globalMap)) merged[k] = { val: v, source: 'global' };
+  for (const [k, v] of Object.entries(rootMap)) merged[k] = { val: v, source: 'workspace' };
+  for (const [k, v] of Object.entries(workspaceMap)) merged[k] = { val: v, source: 'workspace' };
+  const entries: VaultEnvEntry[] = Object.keys(merged)
     .sort()
     .map((key) => ({
       key,
-      masked: maskSecretValue(map[key]),
-      source: 'workspace',
+      masked: maskSecretValue(merged[key].val),
+      source: merged[key].source,
     }));
   return { ok: true, path: LIATE_ENV_VAULT_REL, entries };
 }

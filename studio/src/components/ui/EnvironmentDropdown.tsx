@@ -41,7 +41,7 @@ export const EnvironmentDropdown: React.FC<EnvironmentDropdownProps> = ({
           }`}
         />
         <span className="font-mono truncate max-w-[150px]">
-          {runtimeStatus.connected ? 'liate.cpp :7071' : 'Runtime Offline'}
+          {runtimeStatus.connected ? 'liate.blood :7071' : 'Runtime Offline'}
         </span>
         <HugeiconsIcon icon={ArrowDown01Icon} size={size === 'sm' ? 9 : 10} className="text-text-secondary shrink-0" />
       </button>

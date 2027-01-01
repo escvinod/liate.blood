@@ -1,7 +1,7 @@
 // server/manifests.ts
 // Real lossless read/write for liate.cpp/hub/agents/<slug>/liate.json (no agent.json fallback)
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { LIATE_ROOT } from './mcp';
 
@@ -73,6 +73,47 @@ export function readAgentManifest(slug: string): {
       error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+export function listHubAgents(): Array<{
+  slug: string;
+  name: string;
+  path: string;
+  manifest: Record<string, unknown>;
+}> {
+  if (!existsSync(HUB_AGENTS_DIR)) return [];
+  const entries = readdirSync(HUB_AGENTS_DIR, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+    .map((d) => d.name)
+    .sort((a, b) => a.localeCompare(b));
+
+  const out: Array<{
+    slug: string;
+    name: string;
+    path: string;
+    manifest: Record<string, unknown>;
+  }> = [];
+
+  for (const slug of entries) {
+    try {
+      const target = resolveAgentManifest(slug);
+      if (!target) continue;
+      const raw = readFileSync(target.absPath, 'utf-8');
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const aBlock = (parsed.A ?? parsed.agent) as Record<string, unknown> | string | undefined;
+      const name =
+        typeof aBlock === 'string'
+          ? aBlock
+          : aBlock && typeof aBlock === 'object' && typeof aBlock.name === 'string'
+          ? aBlock.name
+          : slug;
+      out.push({ slug, name, path: target.relPath, manifest: parsed });
+    } catch {
+      // Skip malformed agent manifests without failing the whole Hub listing
+    }
+  }
+  return out;
 }
 
 export function writeAgentManifest(

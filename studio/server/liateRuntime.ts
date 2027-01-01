@@ -1,5 +1,6 @@
 import { Context } from 'hono';
 import path from 'node:path';
+import { readVaultEnvMap } from './envVault';
 import { readInstalledSkill } from './skills';
 
 interface LapiHealthResponse {
@@ -202,6 +203,34 @@ export async function proxyToLapi(c: Context, targetPath: string): Promise<Respo
         resolvedPath = '/.well-known/agent-card.json';
       } else if (targetPath.startsWith('/lapi/v1/')) {
         resolvedPath = targetPath.slice('/lapi/v1'.length) || '/';
+      }
+    }
+
+    const isLoopbackRuntime = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(runtimeUrl);
+    if (
+      isLoopbackRuntime &&
+      (targetPath === '/lapi/v1/run' ||
+        targetPath === '/run' ||
+        targetPath === '/stream' ||
+        targetPath === '/v1/agent/run' ||
+        targetPath === '/v1/agent/stream' ||
+        targetPath === '/v1/agent/chat') &&
+      rawBody
+    ) {
+      try {
+        const bodyObj = JSON.parse(new TextDecoder().decode(rawBody)) as Record<string, unknown>;
+        const vaultKeys = readVaultEnvMap();
+        const existingKeys =
+          bodyObj.keys && typeof bodyObj.keys === 'object' && !Array.isArray(bodyObj.keys)
+            ? (bodyObj.keys as Record<string, unknown>)
+            : {};
+        if (Object.keys(vaultKeys).length > 0) {
+          bodyObj.keys = { ...vaultKeys, ...existingKeys };
+          const encoded = new TextEncoder().encode(JSON.stringify(bodyObj));
+          rawBody = encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength);
+        }
+      } catch {
+        // Keep original body
       }
     }
 
