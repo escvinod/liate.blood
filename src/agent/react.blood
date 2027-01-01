@@ -1,0 +1,62 @@
+/// `liate.agent`: ReAct loop (`Reason -> Act -> Observe`) primitives,
+/// duplicate/ping-pong loop detection, and recoverable tool-error observations.
+namespace liate.agent
+
+/// Execution style used inside a graph node.
+@derive(Copy, Eq, Show)
+pub enum LoopMode {
+    Single
+    React
+}
+
+/// Phase recorded on each ReAct iteration.
+@derive(Copy, Eq, Show)
+pub enum ReactPhase {
+    Reason
+    Act
+    Observe
+    LoopGuard
+    Finish
+}
+
+/// Hard safety limits for a ReAct loop inside one node.
+@derive(Copy, Eq, Show)
+pub struct ReactConfig {
+    pub max_iterations: u64 = 10
+    pub detect_loops: bool = true
+    pub recover_tool_errors: bool = true
+}
+
+/// Canonical signature of one tool invocation used for stall/loop detection.
+@derive(Eq, Show)
+pub struct ActionSignature {
+    pub tool: str
+    pub args_json: str
+}
+
+/// Detects consecutive repeats (`A -> A`) or alternating ping-pong loops (`A -> B -> A -> B`).
+pub fn is_react_looping(history: [ActionSignature]) -> bool {
+    let n = history.len()
+    if n >= 2 {
+        if history[n - 1].tool == history[n - 2].tool
+            && history[n - 1].args_json == history[n - 2].args_json
+        {
+            return true
+        }
+    }
+    if n >= 4 {
+        if history[n - 1].tool == history[n - 3].tool
+            && history[n - 1].args_json == history[n - 3].args_json
+            && history[n - 2].tool == history[n - 4].tool
+            && history[n - 2].args_json == history[n - 4].args_json
+        {
+            return true
+        }
+    }
+    false
+}
+
+/// Formats a recoverable tool error as an observation so the model can self-correct.
+pub fn format_error_observation(tool: str, reason: str) -> str {
+    "Error executing tool '$tool': $reason. Adjust your arguments or try a different tool."
+}

@@ -1,0 +1,817 @@
+/// `liate_cli.http_client`: pure-Blood `curl` HTTPS helper (OS TLS — never uses unaudited `pkg/tls`),
+/// `~/.liate/` schema/model cache, live `MODEL_AUTO` discovery (Sarvam AI v2 + Cloudflare Workers AI),
+/// and stateless JSON-RPC 2.0 / MCP `2026-07-28` client (HTTP + full-duplex `IoChild` stdio).
+namespace liate_cli
+
+@derive(std.Json, Eq, Show)
+pub struct ModelInfo {
+    pub id: str
+    pub display_name: str
+    pub model_type: str = "chat"
+    pub supports_tools: bool = true
+    pub can_disable_reasoning: bool = true
+    pub context_length: u64 = 0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct McpToolInfo {
+    pub name: str
+    pub description: str = ""
+    pub input_schema_json: str = "{\"type\":\"object\"}"
+}
+
+pub struct ClientError {
+    pub message: str
+}
+
+priv fn make_cmd(program: str, args: Vec<str>) -> std.sys.Command {
+    let base = std.sys.command(program)
+    std.sys.Command {
+        program: program.clone(),
+        args: args.clone(),
+        cwd: "",
+        env: .None,
+        stdout: base.stdout,
+        stderr: base.stderr,
+        timeout_ns: 0,
+        raw_win_args: .None,
+    }
+}
+
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("LIATE_HOME") is .Some(v) && !v.is_empty() {
+        return v
+    }
+    if std.sys.Env.var("USERPROFILE") is .Some(home) && !home.is_empty() {
+        return join_path_simple(home, ".liate")
+    }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() {
+        return join_path_simple(home, ".liate")
+    }
+    ".liate"
+}
+
+priv fn ensure_dir(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.make_dir_all(path) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("liate: failed to create dir '$path' ($kind)")
+        }
+    }
+}
+
+priv fn run_curl(args: Vec<str>, label: str) -> str needs { std.sys.Process } fails { ClientError } {
+    let out = std.sys.Process.run(make_cmd("curl", args)) catch {
+        std.sys.IoError { kind, .. } => fail ClientError { message: "curl failed to start ($kind)" }
+        std.sys.Nonzero { output } => {
+            let err_text = output.stderr.trim()
+            if err_text.contains("(35)") {
+                let retry_args: Vec<str> = ["-4"]
+                if err_text.contains("CRYPT_E_REVOCATION_OFFLINE") {
+                    retry_args.push("--ssl-revoke-best-effort")
+                }
+                for a in args {
+                    retry_args.push(a.clone())
+                }
+                let retry_out = std.sys.Process.run(make_cmd("curl", retry_args)) catch {
+                    std.sys.IoError { kind, .. } => fail ClientError { message: "curl TLS retry failed to start ($kind)" }
+                    std.sys.Nonzero { output: r_out } => {
+                        let r_err = r_out.stderr.trim()
+                        if r_err.is_empty() {
+                            fail ClientError { message: "curl $label failed (${r_out.status})" }
+                        }
+                        fail ClientError { message: "curl $label failed (${r_out.status}): $r_err" }
+                    }
+                }
+                return retry_out.stdout
+            }
+            if err_text.is_empty() {
+                fail ClientError { message: "curl $label failed (${output.status})" }
+            }
+            fail ClientError { message: "curl $label failed (${output.status}): $err_text" }
+        }
+    }
+    out.stdout
+}
+
+/// Performs an HTTPS GET request using system `curl` (OS TLS trust store).
+pub fn http_get(url: str, headers: Vec<str>) -> str needs { std.sys.Process } fails { ClientError } {
+    let args: Vec<str> = ["-sS", "--max-time", "30", "-w", "\n%{http_code}"]
+    for h in headers {
+        args.push("-H")
+        args.push(h.clone())
+    }
+    args.push(url.clone())
+    let raw = run_curl(args, "GET")?
+    unwrap_curl_status(raw, url)?
+}
+
+/// Performs an HTTPS POST request using system `curl` with a temp JSON body file
+/// (avoids Windows 32 KB command-line length limits for large prompts/schemas).
+pub fn http_post_json(url: str, headers: Vec<str>, body: str) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { ClientError }
+{
+    let dir = cache_dir()
+    ensure_dir(dir)
+    let tmp_path = join_path_simple(dir, "req-${std.perf.now_ns()}.json")
+    std.sys.write_text(tmp_path, body) catch {
+        std.sys.IoError { kind, .. } => fail ClientError { message: "failed to write request body ($kind)" }
+    }
+    defer remove_quiet(tmp_path)
+
+    let args: Vec<str> = ["-sS", "--max-time", "60", "-X", "POST", "-w", "\n%{http_code}"]
+    args.push("-H")
+    args.push("Content-Type: application/json")
+    for h in headers {
+        args.push("-H")
+        args.push(h.clone())
+    }
+    args.push("--data-binary")
+    args.push("@$tmp_path")
+    args.push(url.clone())
+    let raw = run_curl(args, "POST")?
+    unwrap_curl_status(raw, url)?
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Process } {
+    let win_path = if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() }
+    let args: Vec<str> = if std.os.target() is .Windows {
+        ["/C", "del", "/Q", win_path]
+    } else {
+        ["-f", win_path]
+    }
+    let prog = if std.os.target() is .Windows { "cmd" } else { "rm" }
+    let _res: Option<std.sys.Output> = try std.sys.Process.run(make_cmd(prog, args))
+}
+
+priv fn unwrap_curl_status(raw: str, url: str) -> str fails { ClientError } {
+    let lines = raw.split("\n")
+    if lines.len() < 2 {
+        return raw.clone()
+    }
+    let code_str = lines[lines.len() - 1].trim()
+    let code = std.num.parse_u64(code_str) catch {
+        std.Malformed { .. } => return raw.clone()
+        std.Overflow { .. } => return raw.clone()
+    }
+    let body = ""
+    for i in 0..(lines.len() - 1) {
+        if i > 0 { body.push("\n") }
+        body.push(lines[i])
+    }
+    if code < 200 || code >= 300 {
+        let safe = sanitize_endpoint(url)
+        let preview = if body.len() > 260 { body[0..260].clone() } else { body.clone() }
+        fail ClientError { message: "HTTP $code from $safe: $preview" }
+    }
+    body
+}
+
+/// Builds the live model discovery URL dynamically from provider metadata and `base_url`.
+pub fn models_endpoint_url(base_url: str, provider: str) -> str {
+    let trimmed = liate.llm.clean_base_url(base_url)
+    if provider == "cloudflare" || trimmed.ends_with("/ai/v1") {
+        let root = if trimmed.ends_with("/ai/v1") {
+            trimmed[0..(trimmed.len() - 6)].clone()
+        } else {
+            trimmed
+        }
+        return "$root/ai/models/search?task=Text%20Generation&per_page=100"
+    }
+    "$trimmed/models"
+}
+
+priv fn cf_prop_true(item: std.json.Value, prop_id: str) -> bool {
+    let .Some(props) = item.get_view("properties") else { return false }
+    if !props.is_array() { return false }
+    for i in 0u64..props.len() {
+        let .Some(p) = props.at_view(i) else { continue }
+        let pid = match p.get_view("property_id") {
+            .Some(v) => v.as_str() ?? ""
+            .None => ""
+        }
+        if pid == prop_id {
+            if p.get_view("value") is .Some(val) {
+                if val.is_bool() { return val.as_bool() ?? false }
+                if val.is_str() {
+                    return std.text.ascii_lower_str(val.as_str() ?? "") == "true"
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Parses a Cloudflare `/ai/models/search` JSON response via `std.json.Value` (whitespace-safe),
+/// skipping `require_workers_paid=true`.
+pub fn parse_cloudflare_models(body: str) -> Vec<ModelInfo> {
+    let out: Vec<ModelInfo> = []
+    let parsed = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return out
+    }
+    let .Some(results) = parsed.get_view("result") else { return out }
+    if !results.is_array() { return out }
+    for i in 0u64..results.len() {
+        let .Some(item) = results.at_view(i) else { continue }
+        if !item.is_object() { continue }
+        let id = match item.get_view("name") {
+            .Some(v) => (v.as_str() ?? "").trim()
+            .None => ""
+        }
+        if id.is_empty() { continue }
+        if cf_prop_true(item, "require_workers_paid") { continue }
+        let tools = cf_prop_true(item, "function_calling")
+        let segs = id.split("/")
+        let display = segs[segs.len() - 1].clone()
+        out.push(ModelInfo {
+            id,
+            display_name: display,
+            model_type: "chat",
+            supports_tools: tools,
+            can_disable_reasoning: true,
+        })
+    }
+    out
+}
+
+/// Parses any OpenAI-compatible `/models` JSON response via `std.json.Value` (whitespace-safe),
+/// skipping deprecated and embedding-only models.
+pub fn parse_openai_models(body: str) -> Vec<ModelInfo> {
+    let out: Vec<ModelInfo> = []
+    let parsed = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return out
+    }
+    let list_opt: Option<std.json.Value> = if parsed.is_array() {
+        .Some(parsed)
+    } else if parsed.get_view("data") is .Some(d) {
+        if d.is_array() { .Some(d.to_owned()) } else { .None }
+    } else if parsed.get_view("models") is .Some(m) {
+        if m.is_array() { .Some(m.to_owned()) } else { .None }
+    } else {
+        .None
+    }
+    let .Some(list) = list_opt else { return out }
+    for i in 0u64..list.len() {
+        let .Some(item) = list.at_view(i) else { continue }
+        if !item.is_object() { continue }
+        let id = match item.get_view("id") {
+            .Some(v) => (v.as_str() ?? "").trim()
+            .None => ""
+        }
+        if id.is_empty() { continue }
+        let status = match item.get_view("status") {
+            .Some(v) => std.text.ascii_lower_str(v.as_str() ?? "")
+            .None => ""
+        }
+        if status == "deprecated" { continue }
+        if item.get_view("enabled") is .Some(ev) {
+            if ev.is_bool() && !(ev.as_bool() ?? true) {
+                continue
+            }
+        }
+        let mtype = match item.get_view("model_type") {
+            .Some(v) => std.text.ascii_lower_str(v.as_str() ?? "")
+            .None => match item.get_view("type") {
+                .Some(tv) => std.text.ascii_lower_str(tv.as_str() ?? "")
+                .None => "chat"
+            }
+        }
+        let is_chat_type = mtype.is_empty() || mtype == "chat" || mtype == "language" || mtype == "text" || mtype == "model"
+        if !is_chat_type { continue }
+        if item.get_view("features") is .Some(feat) {
+            if feat.is_object() {
+                if feat.get_view("chat") is .Some(cv) {
+                    if cv.is_bool() && !(cv.as_bool() ?? true) {
+                        continue
+                    }
+                }
+            }
+        }
+        let tools = match item.get_view("supports_tools") {
+            .Some(v) => if v.is_bool() { v.as_bool() ?? true } else { true }
+            .None => match item.get_view("features") {
+                .Some(feat) => if feat.is_object() {
+                    match feat.get_view("tool_call") {
+                        .Some(tv) => if tv.is_bool() { tv.as_bool() ?? true } else { true }
+                        .None => true
+                    }
+                } else {
+                    true
+                }
+                .None => true
+            }
+        }
+        let can_disable = match item.get_view("can_disable") {
+            .Some(v) => if v.is_bool() { v.as_bool() ?? false } else { false }
+            .None => match item.get_view("reasoning") {
+                .Some(r) => match r.get_view("can_disable") {
+                    .Some(rv) => if rv.is_bool() { rv.as_bool() ?? false } else { false }
+                    .None => false
+                }
+                .None => false
+            }
+        }
+        let display = match item.get_view("display_name") {
+            .Some(v) => {
+                let s = (v.as_str() ?? "").trim()
+                if s.is_empty() { id.clone() } else { s }
+            }
+            .None => id.clone()
+        }
+        out.push(ModelInfo {
+            id,
+            display_name: display,
+            model_type: "chat",
+            supports_tools: tools,
+            can_disable_reasoning: can_disable,
+        })
+    }
+    out
+}
+
+/// Selects the best live model (explicit ID or `MODEL_AUTO`).
+pub fn select_model(models: [ModelInfo], requested: str) -> ModelInfo fails { ClientError } {
+    if !requested.is_empty() && requested != "auto" {
+        for m in models {
+            if m.id == requested {
+                return m.clone()
+            }
+        }
+        fail ClientError { message: "model '$requested' not found in live /models catalog" }
+    }
+    for m in models {
+        if m.model_type == "chat" && m.supports_tools && m.can_disable_reasoning {
+            return m.clone()
+        }
+    }
+    for m in models {
+        if m.model_type == "chat" && m.supports_tools {
+            return m.clone()
+        }
+    }
+    for m in models {
+        if m.model_type == "chat" {
+            return m.clone()
+        }
+    }
+    fail ClientError { message: "no chat-capable model returned by /models" }
+}
+
+@derive(std.Json)
+priv struct CachedProviderEntry {
+    pub key: str
+    pub models: Vec<ModelInfo>
+}
+
+@derive(std.Json)
+priv struct ModelCacheFile {
+    pub version: u64 = 1
+    pub entries: Vec<CachedProviderEntry> = []
+}
+
+/// Loads cached models from `~/.liate/models.json` or fetches live catalog via `curl`.
+pub fn load_or_fetch_models(
+    base_url: str,
+    provider: str,
+    api_key: str,
+    refresh: bool,
+) -> (Vec<ModelInfo>, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { ClientError } {
+    let norm_provider = std.text.ascii_lower_str(provider.trim())
+    let clean_base = liate.llm.clean_base_url(base_url)
+    let key = "$norm_provider|$clean_base"
+    let cdir = cache_dir()
+    let cpath = join_path_simple(cdir, "models.json")
+    let cache = if std.sys.Fs.exists(cpath) ?? false {
+        let txt = std.sys.Fs.read_text(cpath) catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("liate: cache read skipped for '$cpath' ($kind)")
+                "{}"
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("liate: cache '$cpath' is not valid UTF-8; refreshing")
+                "{}"
+            }
+        }
+        std.json.decode<ModelCacheFile>(txt) catch {
+            std.json.Bad { .. } => ModelCacheFile {}
+        }
+    } else {
+        ModelCacheFile {}
+    }
+
+    if !refresh {
+        for e in cache.entries {
+            if e.key == key && !e.models.is_empty() {
+                return (e.models.clone(), true)
+            }
+        }
+    }
+
+    let url = models_endpoint_url(clean_base, norm_provider)
+    let headers: Vec<str> = ["Accept: application/json"]
+    let auth_hdrs = liate.llm.build_auth_headers(liate.llm.find_provider(norm_provider), api_key)
+    for h in auth_hdrs {
+        headers.push(h.clone())
+    }
+    let body = http_get(url, headers)?
+    let models = if norm_provider == "cloudflare" || clean_base.ends_with("/ai/v1") {
+        parse_cloudflare_models(body)
+    } else {
+        parse_openai_models(body)
+    }
+    if models.is_empty() {
+        fail ClientError { message: "live /models returned zero usable chat models" }
+    }
+
+    let updated: Vec<CachedProviderEntry> = []
+    for e in cache.entries {
+        if e.key != key {
+            updated.push(e.clone())
+        }
+    }
+    updated.push(CachedProviderEntry { key, models: models.clone() })
+    ensure_dir(cdir)
+    let saved = ModelCacheFile { version: 1, entries: updated }
+    std.sys.write_text(cpath, std.json.encode<ModelCacheFile>(saved)) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("liate: failed to update model cache '$cpath' ($kind)")
+        }
+    }
+    (models, false)
+}
+
+/// Ensures MCP `2026-07-28` per-request `_meta` envelope keys are present in `params_json`.
+pub fn with_mcp_2026_meta(params_json: str) -> str {
+    let trimmed = params_json.trim()
+    if trimmed.contains("\"_meta\"") {
+        return trimmed
+    }
+    let meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}"
+    if !trimmed.starts_with("{") || !trimmed.ends_with("}") {
+        return "{$meta}"
+    }
+    let inner = trimmed[1..(trimmed.len() - 1)].trim()
+    if inner.is_empty() {
+        return "{$meta}"
+    }
+    "{$meta,$inner}"
+}
+
+/// Builds a JSON-RPC 2.0 request envelope for MCP `2026-07-28`.
+pub fn jsonrpc_request(id: u64, method: str, params_json: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${std.json.encode<str>(method)},\"params\":$params_json}"
+}
+
+/// Extracts the last JSON-RPC payload from a Streamable HTTP `text/event-stream` (`data: {...}`) response
+/// (passes plain `application/json` bodies through unchanged).
+pub fn unwrap_sse_jsonrpc(body: str, target_id: u64) -> str {
+    let trimmed = body.trim()
+    if trimmed.starts_with("{") || trimmed.starts_with("[") {
+        return trimmed
+    }
+    let last_data = ""
+    for raw in trimmed.lines() {
+        let line = raw.trim()
+        if line.starts_with("data:") {
+            let payload = line[5..line.len()].trim()
+            if payload.is_empty() || payload == "[DONE]" { continue }
+            if payload.starts_with("{") {
+                last_data = payload.clone()
+                let parsed = std.json.Value.parse(payload) catch {
+                    std.json.Bad { .. } => continue
+                }
+                if parsed.is_object() {
+                    if parsed.get_view("id") is .Some(idv) {
+                        let matched = if idv.is_number() {
+                            (idv.as_i64() ?? -1) == target_id.to_i64()
+                        } else if idv.is_str() {
+                            (idv.as_str() ?? "") == "$target_id"
+                        } else {
+                            false
+                        }
+                        if matched {
+                            return payload
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !last_data.is_empty() { last_data } else { trimmed }
+}
+
+/// Calls a stateless remote Streamable HTTP / SSE MCP server (`2026-07-28`) via `curl`,
+/// supporting custom auth headers and automatic `text/event-stream` JSON-RPC unwrapping.
+pub fn mcp_http_rpc_with_headers(url: str, extra_headers: Vec<str>, id: u64, method: str, params_json: str) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { ClientError }
+{
+    let safe_params = if params_json.trim().is_empty() { "{}" } else { params_json.trim() }
+    let headers: Vec<str> = [
+        "Accept: application/json, text/event-stream",
+        "MCP-Protocol-Version: 2026-07-28",
+        "Mcp-Method: $method",
+    ]
+    if method == "tools/call" {
+        let p_val = try std.json.Value.parse(safe_params)
+        if p_val is .Ok(obj) {
+            if obj.get_view("name") is .Some(nv) {
+                if nv.is_str() {
+                    let tname = (nv.as_str() ?? "").trim()
+                    if !tname.is_empty() {
+                        headers.push("Mcp-Name: $tname")
+                    }
+                }
+            }
+        }
+    }
+    for h in extra_headers {
+        headers.push(h.clone())
+    }
+    let payload = jsonrpc_request(id, method, with_mcp_2026_meta(safe_params))
+    let raw = http_post_json(url, headers, payload)?
+    unwrap_sse_jsonrpc(raw, id)
+}
+
+/// Calls a stateless remote Streamable HTTP MCP server (`2026-07-28`) via `curl`.
+pub fn mcp_http_rpc(url: str, id: u64, method: str, params_json: str) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { ClientError }
+{
+    let empty_hdrs: Vec<str> = []
+    mcp_http_rpc_with_headers(url, empty_hdrs, id, method, params_json)?
+}
+
+@derive(std.Json)
+priv struct CachedMcpEntry {
+    pub key: str
+    pub response_json: str
+}
+
+@derive(std.Json)
+priv struct McpCacheFile {
+    pub version: u64 = 1
+    pub entries: Vec<CachedMcpEntry> = []
+}
+
+/// Builds a sanitized cache key for `~/.liate/mcp.json` (never stores `?query` / `#fragment` secrets).
+pub fn mcp_cache_key(transport: str, endpoint: str, args: [str]) -> str {
+    let safe_ep = if transport == "http" {
+        sanitize_endpoint(endpoint).clone()
+    } else {
+        endpoint.clone()
+    }
+    let joined = ""
+    for a in args {
+        joined.push(" ")
+        joined.push(a)
+    }
+    "$transport|$safe_ep|$joined"
+}
+
+/// Reads a cached `tools/list` response from `~/.liate/mcp.json`.
+pub fn load_cached_mcp_tools(key: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let cpath = join_path_simple(cache_dir(), "mcp.json")
+    if !(std.sys.Fs.exists(cpath) ?? false) {
+        return .None
+    }
+    let txt = std.sys.Fs.read_text(cpath) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let cache = std.json.decode<McpCacheFile>(txt) catch {
+        std.json.Bad { .. } => return .None
+    }
+    for e in cache.entries {
+        if e.key == key && !e.response_json.is_empty() {
+            return .Some(e.response_json.clone())
+        }
+    }
+    .None
+}
+
+/// Saves a `tools/list` response into `~/.liate/mcp.json` (sanitized keys only).
+pub fn save_cached_mcp_tools(key: str, response_json: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let cdir = cache_dir()
+    let cpath = join_path_simple(cdir, "mcp.json")
+    let existing = if std.sys.Fs.exists(cpath) ?? false {
+        let txt = std.sys.Fs.read_text(cpath) catch {
+            std.sys.IoError { .. } => "{}"
+            std.Malformed { .. } => "{}"
+        }
+        std.json.decode<McpCacheFile>(txt) catch {
+            std.json.Bad { .. } => McpCacheFile {}
+        }
+    } else {
+        McpCacheFile {}
+    }
+    let updated: Vec<CachedMcpEntry> = []
+    for e in existing.entries {
+        if e.key != key {
+            updated.push(e.clone())
+        }
+    }
+    updated.push(CachedMcpEntry { key: key.clone(), response_json: response_json.clone() })
+    ensure_dir(cdir)
+    std.sys.write_text(cpath, std.json.encode<McpCacheFile>(McpCacheFile { version: 1, entries: updated })) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("liate: failed to update MCP cache '$cpath' ($kind)")
+        }
+    }
+}
+
+/// Wraps Windows script shims (`npx`, `npm`, `pnpm`, `yarn`) via `cmd.exe /C <cmd>.cmd`
+/// so `std.sys.spawn_io` can launch them reliably on Windows.
+pub fn resolve_stdio_command(program: str, args: [str]) -> (str, Vec<str>) {
+    let lower = std.text.ascii_lower_str(program.trim())
+    let is_win_shim = std.os.target() is .Windows
+        && (lower == "npx" || lower == "npm" || lower == "pnpm" || lower == "yarn")
+    if is_win_shim {
+        let wrapped: Vec<str> = ["/C", "$lower.cmd"]
+        for a in args {
+            wrapped.push(a.clone())
+        }
+        return ("cmd.exe", wrapped)
+    }
+    let plain: Vec<str> = []
+    for a in args {
+        plain.push(a.clone())
+    }
+    (program.clone(), plain)
+}
+
+priv fn find_jsonrpc_response_line(output: str, target_id: u64) -> Option<str> {
+    for raw in output.lines() {
+        let line = raw.trim()
+        if !line.starts_with("{") { continue }
+        let parsed = std.json.Value.parse(line) catch {
+            std.json.Bad { .. } => continue
+        }
+        if !parsed.is_object() { continue }
+        if parsed.get_view("id") is .Some(idv) {
+            let matched = if idv.is_number() {
+                (idv.as_i64() ?? -1) == target_id.to_i64()
+            } else if idv.is_str() {
+                (idv.as_str() ?? "") == "$target_id"
+            } else {
+                false
+            }
+            if matched {
+                return .Some(line.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Options for calling a stdio MCP server cleanly via `std.sys.spawn_io`.
+pub struct StdioRpcRequest {
+    pub program: str
+    pub args: Vec<str>
+    pub cwd: str = ""
+    pub id: u64
+    pub method: str
+    pub params_json: str
+}
+
+priv fn run_stdio_wire(req_info: StdioRpcRequest, wire: str) -> str
+    needs { std.sys.Process, std.sys.Stdio }
+    fails { ClientError }
+{
+    let (launch_prog, launch_args) = resolve_stdio_command(req_info.program, req_info.args.view_of())
+    let base = std.sys.command(launch_prog)
+    let cmd = std.sys.Command {
+        program: launch_prog.clone(),
+        args: launch_args,
+        cwd: req_info.cwd.clone(),
+        env: .None,
+        stdout: base.stdout,
+        stderr: base.stderr,
+        timeout_ns: 0,
+        raw_win_args: .None,
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Capture,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch {
+        std.sys.IoError { kind, .. } => fail ClientError { message: "failed to spawn MCP stdio '${req_info.program}' ($kind)" }
+    }
+
+    let wire_bytes = std.bytes.of_str(wire)
+    child.write_all(wire_bytes.view_of()) catch {
+        std.sys.IoError { kind, .. } => {
+            child.abort()
+            fail ClientError { message: "failed writing to MCP stdio '${req_info.program}' ($kind)" }
+        }
+    }
+
+    let out_buf = std.bytes.Bytes.new()
+    let err_buf = std.bytes.Bytes.new()
+    let tries: u64 = 0
+    while tries < 60 {
+        tries += 1
+        let n = child.read_stdout_within(mut out_buf, 1_000_000_000u64) catch {
+            std.sys.IoError { .. } => 0
+        }
+        let so_far = out_buf.to_str() catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("liate: partial MCP stdio chunk not yet valid UTF-8")
+                ""
+            }
+        }
+        if !so_far.is_empty() {
+            if find_jsonrpc_response_line(so_far, req_info.id) is .Some(reply) {
+                child.close_stdin()
+                child.abort()
+                return reply
+            }
+        }
+        if n == 0 {
+            let exited = try child.try_wait()
+            if exited is .Ok(.Some(_)) {
+                break
+            }
+        }
+    }
+    let stderr_read = try child.read_stderr_within(mut err_buf, 200_000_000u64)
+    if stderr_read is .Err(io_err) {
+        std.sys.Stdio.eprintln("liate: MCP stderr drain skipped ($io_err)")
+    }
+    child.close_stdin()
+    child.abort()
+
+    let final_str = out_buf.to_str() catch {
+        std.Malformed { .. } => fail ClientError { message: "MCP stdio output was not valid UTF-8" }
+    }
+    if find_jsonrpc_response_line(final_str, req_info.id) is .Some(reply) {
+        return reply
+    }
+    let err_str = (err_buf.to_str() catch {
+        std.Malformed { .. } => "[non-UTF-8 stderr]"
+    }).trim()
+    if !err_str.is_empty() {
+        let preview = if err_str.len() > 260 { err_str[0..260].clone() } else { err_str }
+        fail ClientError { message: "MCP stdio '${req_info.program}' returned no matching reply: $preview" }
+    }
+    if final_str.is_empty() {
+        fail ClientError { message: "MCP stdio '${req_info.program}' returned no response (timed out)" }
+    }
+    final_str
+}
+
+/// Invokes any stdio MCP server (`uvx`, `npx`, `python`, `node`, etc.) supporting BOTH:
+/// - Standard stateful MCP (`initialize` `2025-11-25` + `notifications/initialized`)
+/// - Stateless MCP v2 (`2026-07-28` `server/discover` + `_meta`) via automatic fallback.
+pub fn mcp_stdio_rpc(req_info: StdioRpcRequest) -> str
+    needs { std.sys.Process, std.sys.Stdio }
+    fails { ClientError }
+{
+    let safe_params = if req_info.params_json.trim().is_empty() { "{}" } else { req_info.params_json.trim() }
+    // 1. Standard MCP handshake (works with uvx/npx/FastMCP/official SDK servers).
+    let init_req = jsonrpc_request(
+        1,
+        "initialize",
+        "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"liate\",\"version\":\"0.6.1\"}}",
+    )
+    let init_notif = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}"
+    let call_std = jsonrpc_request(req_info.id, req_info.method, safe_params)
+    let std_wire = "$init_req\n$init_notif\n$call_std\n"
+    let first = run_stdio_wire(req_info, std_wire)?
+    let needs_v2_retry = first.contains("\"-32601\"")
+        || first.contains("server/discover")
+        || first.contains("2026-07-28")
+    if !needs_v2_retry {
+        return first
+    }
+    // 2. Stateless MCP v2 (`2026-07-28`) fallback (`server/discover` + `_meta` envelope).
+    let discover = jsonrpc_request(
+        1,
+        "server/discover",
+        with_mcp_2026_meta("{\"protocolVersion\":\"2026-07-28\",\"capabilities\":{},\"clientInfo\":{\"name\":\"liate\",\"version\":\"0.6.1\"}}"),
+    )
+    let call_v2 = jsonrpc_request(req_info.id, req_info.method, with_mcp_2026_meta(safe_params))
+    let v2_wire = "$discover\n$call_v2\n"
+    run_stdio_wire(req_info, v2_wire)?
+}
+
+/// Checks whether a cache directory exists and clears `~/.liate/{mcp,models}.json`.
+pub fn clear_cache() -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let dir = cache_dir()
+    let removed: u64 = 0
+    let p1 = join_path_simple(dir, "models.json")
+    let p2 = join_path_simple(dir, "mcp.json")
+    if std.sys.Fs.exists(p1) ?? false {
+        remove_quiet(p1)
+        removed += 1
+    }
+    if std.sys.Fs.exists(p2) ?? false {
+        remove_quiet(p2)
+        removed += 1
+    }
+    removed
+}

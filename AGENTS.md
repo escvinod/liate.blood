@@ -1,8 +1,49 @@
-# Liate (`escvinod/liate` · `liate.cpp` · `https://liate.dev`) — Agent & Contributor Instructions
+# LIATE — Agent Guidelines
 
-**Positioning:** **Runtime for Object-Oriented Agents.** · **Build Once, Run Anywhere — C++23 + Rust (`liate.cpp`).** · **A Class is an Agent · Bring Your Own Framework · Deploy Anywhere.** · 5-Layer Architecture (`AUM`): **`llm` · `integration` · `agent` · `tools` · `environment`** *(1-letter shorthand `L` · `I` · `A` · `T` · `E` equally supported)*.
+A code-first AI agent studio written in Blood — Liate 2027 (`v0.6.1`, ReWritten in Blood). Powered by [Blood](https://github.com/anomalyco/blood) (`toolchain: "0.0.28"`) around the 5-layer **LIATE** model (`llm`, `integration`, `agent`, `tools`, `environment`), with:
+- Pure `caps: []` core (`src/`)
+- Freestanding zero-import `.wasm` core (`wasm/` → `target/liate.wasm`)
+- Modular pure-Blood native CLI, `curl` OS-TLS HTTPS client, full-duplex `std.sys.spawn_io` MCP `2026-07-28` client, and built-in `mcp.stdio` server (`cli/` → `target/liate.exe`)
 
-- For authoring AI agents with Liate (C++/TypeScript/Python/JSON), follow [`skills/liate/SKILL.md`](./skills/liate/SKILL.md).
-- **Strict Layer `[L]` Rule:** Never add silent or hardcoded fallback LLM models anywhere in `src/`, `rust/`, `sdk/liate-ts/`, or `sdk/liate-py/`. Models must always be declared explicitly or discovered dynamically from configured provider keys.
-- **Layer Architecture:** C++23 core layers live under `src/{llm,integration,agent,tools,environment,runtime,cli,core}` + `include/liate/`; Rust protocol/safety crates live under `rust/{aum,om,mcp,ffi,bindings-wasm}`.
-- **Verification before commit/push:** Run `node scripts/build-cpp.mjs`, `ctest --test-dir build --output-on-failure`, `cargo test --workspace --offline`, `cd sdk/liate-ts && bun run typecheck && bun test`, and `cd sdk/liate-py && python -m unittest discover -s tests`.
+Zero Rust, zero `unsafe`, zero hardcoded AI models, zero unaudited `pkg/tls`.
+
+## Architecture (LIATE Spine & Strict DAG)
+
+Every agent file (`<agent_name>.blood`, `agent.blood`, `<agent_name>.json`, or `agent.json` — **never** `liate.json`, which is strictly the root multi-agent deploy manifest) reads top-to-bottom as:
+
+```text
+llm  ->  integration  ->  agent  ->  tools  ->  environment
+```
+
+`src/package.blood` enforces the compile-time DAG:
+
+```text
+llm, integration, environment  <  tools  <  agent  <  aum  <  om  <  tests
+```
+
+Never import or depend upward from a lower batch. Keep CLI module names short and lowercase (`cli/liate.blood`, `cli/spec.blood`, `cli/http_client.blood`, `cli/integration.blood`, `cli/runner.blood`, `cli/mcp_server.blood`).
+
+## Verification Gate
+
+```powershell
+blood check
+blood lint
+blood test --engine vm
+blood build liate.wasm.root -o target/liate.wasm --emit cdylib --target wasm32-unknown-unknown
+node targets/cloudflare/smoke.mjs
+blood build liate_cli.main -o target/liate.exe
+```
+
+## Core Rules
+
+- **Pure core:** `src/` and `wasm/` stay `caps: []`, zero `unsafe`, zero C shims, zero `pkg/tls`.
+- **Clean lowercase naming:** `llm`, `integration`, `agent`, `tools`, `environment`.
+- **Blood `0.0.28` conventions:** explicit `pub`/`priv`, plain `let` (no `let mut`), no trailing `;`, `//` comments only. Keep `blood-lint.json` at `{"lexicon": true, "allow": []}` (`0` findings).
+- **No hardcoded secrets or models:** use `api_key_env`, raw strings `r"...${ENV_VAR}"` for URL placeholders, and `liate.llm.MODEL_AUTO` (`"auto"`). Never print, cache, or commit `.env` values. Never guess vendors from hardcoded individual model names.
+- **Security invariants:**
+  - Keep secret-marker blocking aligned between `src/agent/guardrails.blood` and `src/om/redact.blood` (`sk-`, `sk_`, `AKIA`, `AIza`, `ghp_`, `cfat_`, `nt_live_`, `nsk_live_`, `vck_`, `msk-`, `am_us_inbox_`, `PRIVATE KEY`).
+  - Keep `instructions`, `integration.knowledge`, and `agent.skills` resolution confined to `base_dir` (segment-based `..` check, reject absolute paths and `.env`/`.env.*`).
+  - Enforce boundary-aware FS allowlists and case-insensitive `environment.net_allow` / `allow_hosts` on both LLM endpoints and HTTP MCP endpoints.
+  - Strip query/fragment strings before caching HTTP MCP endpoints (`sanitize_endpoint`).
+  - Never auto-recover `human_approval_tools` inside the ReAct loop.
+- **TLS safety:** never use unaudited Blood `pkg/tls`; use system `curl` (OS TLS, with `--ssl-revoke-best-effort` retry only on Windows Schannel `CRYPT_E_REVOCATION_OFFLINE`) locally and Cloudflare Workers' audited `fetch()` TLS at the edge.

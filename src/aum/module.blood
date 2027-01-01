@@ -1,0 +1,263 @@
+/// `liate.aum`: Agent Unified Module (AUM) normalization, validation, and env binding resolution.
+/// Accepts lowercase (`llm`, `integration`, `agent`, `tools`, `environment`),
+/// 1-letter shorthand (`L`, `I`, `A`, `T`, `E`), or TitleCase (`LLM`, `Integration`, `Agent`, `Tools`, `Environment`).
+namespace liate.aum
+
+/// Key-value entry for environment bindings and resolved values.
+@derive(Eq, Show)
+pub struct EnvEntry {
+    pub key: str
+    pub value: str
+}
+
+/// Normalized representation of one Liate Agent Unified Module (`specVersion: "1.0"`).
+pub struct NormalizedModule {
+    pub spec_version: str = "1.0"
+    pub llm_json: str = "null"
+    pub integration_json: str = "{}"
+    pub agent_json: str = "{}"
+    pub tools_json: str = "[]"
+    pub environment_json: str = "{}"
+    pub agent_name: str = ""
+    pub agent_version: str = "0.0.1"
+    pub agent_intent: str = ""
+    pub max_steps: u64 = 10
+    pub strategy: str = "react"
+    pub env_entries: Vec<EnvEntry> = []
+}
+
+priv fn first_present(obj: std.json.Value, keys: [str]) -> Option<std.json.Value> {
+    for k in keys {
+        if obj.get_view(k) is .Some(v) {
+            return .Some(v.to_owned())
+        }
+    }
+    .None
+}
+
+priv fn read_str_or(obj: std.json.Value, key: str, fallback: str) -> str {
+    let .Some(v) = obj.get_view(key) else { return fallback.clone() }
+    match v.as_str() {
+        .Some(s) => s
+        .None => fallback.clone()
+    }
+}
+
+priv fn is_allowed_preset(val: str, allowed: [str]) -> bool {
+    for item in allowed {
+        if item == val { return true }
+    }
+    false
+}
+
+priv fn validate_layer_l(val: std.json.Value) fails { Error } {
+    if val.is_null() { return }
+    if val.is_str() {
+        let s = (val.as_str() ?? "").trim()
+        if s.is_empty() {
+            fail Error { message: "Invalid AUM Module: [L] model string cannot be empty." }
+        }
+        return
+    }
+    if !val.is_object() {
+        fail Error { message: "Invalid AUM Module: [L] expected model string, config object, or MultiModelMap." }
+    }
+    if val.get_view("sdk") is .Some(sdk) {
+        if sdk.is_str() {
+            let norm = ascii_lower((sdk.as_str() ?? "").trim())
+            let allowed: Vec<str> = ["cpp", "native", "blood", "ai-sdk", "vercel-ai", "openai", "anthropic", "cloudflare", "sarvam"]
+            if !is_allowed_preset(norm, allowed) {
+                fail Error { message: "Invalid AUM Module: [L.sdk] unsupported preset '$norm'." }
+            }
+        }
+    }
+}
+
+priv fn validate_layer_e_server(val: std.json.Value) fails { Error } {
+    let allowed: Vec<str> = ["blood", "cpp", "native", "hono", "fastapi", "express", "cloudflare-workers"]
+    if val.is_str() {
+        let norm = ascii_lower((val.as_str() ?? "").trim())
+        if !is_allowed_preset(norm, allowed) {
+            fail Error { message: "Invalid AUM Module: [E] unsupported runtime '$norm'." }
+        }
+        return
+    }
+    if val.is_object() {
+        if val.get_view("server") is .Some(srv) {
+            if srv.is_str() {
+                let norm = ascii_lower((srv.as_str() ?? "").trim())
+                if !is_allowed_preset(norm, allowed) {
+                    fail Error { message: "Invalid AUM Module: [E.server] unsupported preset '$norm'." }
+                }
+            }
+        }
+    }
+}
+
+/// Checks if `raw` references an env var placeholder (`$VAR` or `${VAR}`) and resolves it from `env_vars`.
+pub fn resolve_env_ref(raw: str, env_vars: [EnvEntry]) -> str {
+    let trimmed = raw.trim()
+    if trimmed.starts_with("${") && trimmed.ends_with("}") && trimmed.len() > 3 {
+        let name = trimmed[2..(trimmed.len() - 1)].clone()
+        for entry in env_vars {
+            if entry.key == name {
+                return entry.value.clone()
+            }
+        }
+        return ""
+    }
+    if trimmed.starts_with("$") && trimmed.len() > 1 && !trimmed.contains(" ") {
+        let name = trimmed[1..trimmed.len()].clone()
+        for entry in env_vars {
+            if entry.key == name {
+                return entry.value.clone()
+            }
+        }
+        return ""
+    }
+    raw.clone()
+}
+
+/// Normalizes and validates an already-parsed AUM JSON object into `NormalizedModule`.
+pub fn parse_module_value(raw_val: std.json.Value) -> NormalizedModule fails { Error } {
+    if !raw_val.is_object() {
+        fail Error { message: "Invalid AUM Module: root value must be a JSON object." }
+    }
+    if is_project_manifest(raw_val) {
+        fail Error {
+            message: "This is a root liate.json deploy manifest ('agents' array), not an agent file. Pass <agent_name>.json, agent.json, <agent_name>.blood, or agent.blood.",
+        }
+    }
+    let spec_version = read_str_or(raw_val, "specVersion", AUM_SPEC_VERSION)
+
+    let l_keys: Vec<str> = ["llm", "L", "LLM"]
+    let i_keys: Vec<str> = ["integration", "I", "Integration"]
+    let a_keys: Vec<str> = ["agent", "A", "Agent"]
+    let t_keys: Vec<str> = ["tools", "T", "Tools"]
+    let e_keys: Vec<str> = ["environment", "E", "Environment"]
+
+    let llm_json = "null"
+    if first_present(raw_val, l_keys) is .Some(l_val) {
+        validate_layer_l(l_val)?
+        llm_json = l_val.encode()
+    }
+
+    let integration_json = "{}"
+    if first_present(raw_val, i_keys) is .Some(i_val) {
+        integration_json = i_val.encode()
+    }
+
+    let .Some(a_val) = first_present(raw_val, a_keys) else {
+        fail Error { message: "Invalid AUM Module: missing required 'agent' ('A') layer." }
+    }
+    let agent_name = ""
+    let agent_version = "0.0.1"
+    let agent_intent = ""
+    let max_steps: u64 = 10
+    let strategy = "react"
+    let agent_json = a_val.encode()
+
+    if a_val.is_str() {
+        agent_name = (a_val.as_str() ?? "").trim()
+    } else if a_val.is_object() {
+        agent_name = read_str_or(a_val, "name", "").trim()
+        agent_version = read_str_or(a_val, "version", "0.0.1").trim()
+        if agent_version.is_empty() { agent_version = "0.0.1" }
+        agent_intent = read_str_or(a_val, "intent", "")
+        if a_val.get_view("maxSteps") is .Some(ms) {
+            if ms.is_number() {
+                let n = ms.as_i64() ?? 10
+                max_steps = if n < 1 { 1u64 } else if n > 100 { 100u64 } else { n.to_u64() }
+            }
+        }
+        let raw_strat = ascii_lower(read_str_or(a_val, "strategy", "react").trim())
+        if !raw_strat.is_empty() {
+            let allowed_strat: Vec<str> = ["react", "codeact", "auto"]
+            if !is_allowed_preset(raw_strat, allowed_strat) {
+                fail Error { message: "Invalid AUM Module: [A.strategy] unsupported '$raw_strat' (expected react, codeact, or auto)." }
+            }
+            strategy = raw_strat
+        }
+        if a_val.get_view("minLiateVersion") is .Some(mv) {
+            if mv.is_str() {
+                assert_min_version(mv.as_str() ?? "", "agent '$agent_name'")?
+            }
+        }
+        if a_val.get_view("dag") is .Some(dag_val) {
+            if dag_val.is_object() {
+                let _ = validate_dag(dag_val)?
+            }
+        }
+        if a_val.get_view("graph") is .Some(graph_val) {
+            if graph_val.is_object() {
+                validate_graph(graph_val)?
+            }
+        }
+    } else {
+        fail Error { message: "Invalid AUM Module: [A] must be a string name or object." }
+    }
+
+    if agent_name.is_empty() {
+        fail Error { message: "Invalid AUM Module: missing required [A.name] agent identifier." }
+    }
+
+    let tools_json = "[]"
+    if first_present(raw_val, t_keys) is .Some(t_val) {
+        tools_json = t_val.encode()
+    }
+
+    let environment_json = "{}"
+    let env_entries: Vec<EnvEntry> = []
+    if first_present(raw_val, e_keys) is .Some(e_val) {
+        validate_layer_e_server(e_val)?
+        environment_json = e_val.encode()
+        match e_val {
+            .Object { keys, values } => {
+                for i in 0u64..keys.len() {
+                    if values[i].is_str() {
+                        env_entries.push(EnvEntry { key: keys[i].clone(), value: values[i].as_str() ?? "" })
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    NormalizedModule {
+        spec_version,
+        llm_json,
+        integration_json,
+        agent_json,
+        tools_json,
+        environment_json,
+        agent_name,
+        agent_version,
+        agent_intent,
+        max_steps,
+        strategy,
+        env_entries,
+    }
+}
+
+/// Parses a JSON string directly into a validated `NormalizedModule`.
+pub fn parse_module_str(input: str) -> NormalizedModule fails { Error } {
+    let val = std.json.Value.parse(input) catch {
+        std.json.Bad { .. } => fail Error { message: "Invalid AUM Module: failed to parse JSON input." }
+    }
+    parse_module_value(val)?
+}
+
+/// Resolves all `$VAR` / `${VAR}` bindings in `mod.env_entries` against `system_env`.
+pub fn resolve_environment(mod_val: NormalizedModule, system_env: [EnvEntry]) -> Vec<EnvEntry> {
+    let out: Vec<EnvEntry> = []
+    for entry in mod_val.env_entries {
+        let resolved = resolve_env_ref(entry.value, system_env)
+        out.push(EnvEntry { key: entry.key.clone(), value: resolved })
+    }
+    out
+}
+
+/// Encodes a normalized AUM module to canonical JSON using `L`/`I`/`A`/`T`/`E` keys.
+pub fn module_to_json(m: NormalizedModule) -> str {
+    "{\"specVersion\":${std.json.encode<str>(m.spec_version)},\"L\":${m.llm_json},\"I\":${m.integration_json},\"A\":${m.agent_json},\"T\":${m.tools_json},\"E\":${m.environment_json}}"
+}

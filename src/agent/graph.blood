@@ -1,0 +1,232 @@
+/// `liate.agent`: typed node graph, static verification, and Mermaid `stateDiagram-v2` export.
+namespace liate.agent
+
+/// Transition emitted by a node edge.
+@derive(Eq, Show)
+pub struct Edge {
+    pub label: str
+    pub target: str
+}
+
+/// One node in a `liate` execution graph.
+pub struct NodeSpec {
+    pub id: str
+    pub model: str
+    pub tools: Vec<str> = []
+    pub edges: Vec<Edge> = []
+    pub max_visits: u64 = 1
+}
+
+/// Diagnostic kind reported during static graph verification.
+@derive(Copy, Eq, Show)
+pub enum IssueKind {
+    MissingStart
+    EmptyGraph
+    DuplicateNode
+    UnknownTarget
+    UnreachableNode
+    DeadEndNode
+    UnboundedCycle
+}
+
+/// One issue found when validating a graph.
+@derive(Eq, Show)
+pub struct Issue {
+    pub kind: IssueKind
+    pub node: str
+    pub detail: str
+}
+
+/// Result of `Graph.verify()`.
+pub struct Report {
+    pub issues: Vec<Issue> = []
+}
+
+/// Returns `true` when verification found zero issues (`CLEAN`).
+pub fn Report.is_clean(r: Report) -> bool {
+    r.issues.is_empty()
+}
+
+/// Declarative directed node graph with bounded cycles.
+pub struct Graph {
+    pub start: str
+    pub nodes: Vec<NodeSpec> = []
+}
+
+/// Starts a graph definition at the given entry node id.
+pub fn Graph.new(move start: str) -> Graph {
+    Graph { start }
+}
+
+/// Appends a linear node with a single unconditional transition (`next`, or `"END"`).
+pub fn Graph.step(move g: Graph, move id: str, move model: str, move next: str) -> Graph {
+    let nodes = g.nodes
+    nodes.push(NodeSpec {
+        id,
+        model,
+        edges: [Edge { label: "next", target: next }],
+        max_visits: 1,
+    })
+    Graph { nodes, ..g }
+}
+
+/// Appends a node with custom tools, edges, and cycle visit cap.
+pub fn Graph.add_node(move g: Graph, move spec: NodeSpec) -> Graph {
+    let nodes = g.nodes
+    nodes.push(move spec)
+    Graph { nodes, ..g }
+}
+
+priv fn find_node_index(g: Graph, id: str) -> Option<u64> {
+    for i in 0..g.nodes.len() {
+        if g.nodes.get_view(i) is .Some(n) && n.id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn list_contains(xs: [str], needle: str) -> bool {
+    for x in xs {
+        if x == needle {
+            return true
+        }
+    }
+    false
+}
+
+/// Statically verifies start node, dangling targets, dead ends, reachability, and cycles.
+pub fn Graph.verify(g: Graph) -> Report {
+    let issues: Vec<Issue> = []
+    if g.nodes.is_empty() {
+        issues.push(Issue { kind: .EmptyGraph, node: "", detail: "graph has no nodes" })
+        return Report { issues }
+    }
+    let .Some(_) = find_node_index(g, g.start) else {
+        issues.push(Issue {
+            kind: .MissingStart,
+            node: g.start.clone(),
+            detail: "start node '${g.start}' is not defined",
+        })
+        return Report { issues }
+    }
+
+    // 0. Reject duplicate node ids (prevents silent shadowing).
+    let seen_ids: Vec<str> = []
+    for n in g.nodes {
+        if list_contains(seen_ids.view_of(), n.id) {
+            issues.push(Issue {
+                kind: .DuplicateNode,
+                node: n.id.clone(),
+                detail: "duplicate node id '${n.id}'",
+            })
+        } else {
+            seen_ids.push(n.id.clone())
+        }
+    }
+
+    // 1. Check dangling targets and dead-end nodes.
+    for n in g.nodes {
+        if n.edges.is_empty() {
+            issues.push(Issue {
+                kind: .DeadEndNode,
+                node: n.id.clone(),
+                detail: "node '${n.id}' has no outgoing edge or END",
+            })
+        }
+        for e in n.edges {
+            if e.target != "END" && find_node_index(g, e.target) is .None {
+                issues.push(Issue {
+                    kind: .UnknownTarget,
+                    node: n.id.clone(),
+                    detail: "edge '${e.label}' points to missing node '${e.target}'",
+                })
+            }
+        }
+    }
+
+    // 2. Reachability BFS from start node.
+    let visited: Vec<str> = [g.start.clone()]
+    let queue: Vec<str> = [g.start.clone()]
+    let head: u64 = 0
+    while head < queue.len() {
+        let .Some(cur_id) = queue.get_cloned(head) else { break }
+        head += 1
+        let .Some(idx) = find_node_index(g, cur_id) else { continue }
+        let .Some(cur) = g.nodes.get_view(idx) else { continue }
+        for e in cur.edges {
+            if e.target != "END" && !list_contains(visited.view_of(), e.target) {
+                visited.push(e.target.clone())
+                queue.push(e.target.clone())
+            }
+        }
+    }
+    for n in g.nodes {
+        if !list_contains(visited.view_of(), n.id) {
+            issues.push(Issue {
+                kind: .UnreachableNode,
+                node: n.id.clone(),
+                detail: "node '${n.id}' is unreachable from '${g.start}'",
+            })
+        }
+    }
+
+    // 3. Reject cycles whose target node lacks an explicit retry bound (`max_visits > 1`).
+    for n in g.nodes {
+        for e in n.edges {
+            if e.target == "END" { continue }
+            if e.target == n.id && n.max_visits <= 1 {
+                issues.push(Issue {
+                    kind: .UnboundedCycle,
+                    node: n.id.clone(),
+                    detail: "self-loop on '${n.id}' needs max_visits > 1",
+                })
+            } else if e.target != n.id {
+                let .Some(t_idx) = find_node_index(g, e.target) else { continue }
+                let .Some(t_node) = g.nodes.get_view(t_idx) else { continue }
+                if can_reach(g, e.target, n.id) && n.max_visits <= 1 && t_node.max_visits <= 1 {
+                    issues.push(Issue {
+                        kind: .UnboundedCycle,
+                        node: n.id.clone(),
+                        detail: "cycle '${n.id}' -> '${e.target}' requires max_visits > 1",
+                    })
+                }
+            }
+        }
+    }
+
+    Report { issues }
+}
+
+priv fn can_reach(g: Graph, from: str, goal: str) -> bool {
+    let seen: Vec<str> = [from.clone()]
+    let queue: Vec<str> = [from.clone()]
+    let head: u64 = 0
+    while head < queue.len() {
+        let .Some(cur_id) = queue.get_cloned(head) else { break }
+        head += 1
+        let .Some(idx) = find_node_index(g, cur_id) else { continue }
+        let .Some(cur) = g.nodes.get_view(idx) else { continue }
+        for e in cur.edges {
+            if e.target == goal { return true }
+            if e.target != "END" && !list_contains(seen.view_of(), e.target) {
+                seen.push(e.target.clone())
+                queue.push(e.target.clone())
+            }
+        }
+    }
+    false
+}
+
+/// Renders the graph as a valid Mermaid `stateDiagram-v2` diagram.
+pub fn Graph.to_mermaid(g: Graph) -> str {
+    let out = "stateDiagram-v2\n"
+    out.push("    [*] --> ${g.start}\n")
+    for n in g.nodes {
+        for e in n.edges {
+            let dst = if e.target == "END" { "[*]" } else { e.target.clone() }
+            out.push("    ${n.id} --> $dst : ${e.label}\n")
+        }
+    }
+    out
+}

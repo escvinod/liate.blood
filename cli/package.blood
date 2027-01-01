@@ -1,0 +1,14 @@
+/// `liate_cli`: pure-Blood CLI, manifest verifier, `curl`-backed HTTPS LLM/MCP client,
+/// and built-in `mcp.stdio` server (zero Rust, zero unaudited `pkg/tls`).
+Package {
+    name: "liate_cli"
+    version: "0.1.0"
+    entry: "liate_cli.main"
+    caps: [.Fs, .Process, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "liate", caps: [] }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "mcp.oauth", source: .Blood }
+        Dep { name: "mcp", source: .Blood }
+    ]
+}

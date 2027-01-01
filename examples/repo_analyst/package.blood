@@ -1,0 +1,7 @@
+Package {
+    name: "repo_analyst"
+    caps: []
+    deps: [
+        Dep { name: "liate" }
+    ]
+}

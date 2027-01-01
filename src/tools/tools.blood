@@ -1,0 +1,143 @@
+/// `liate.tools`: tool declarations, MCP transports, per-node grant checks,
+/// target compatibility, and the pure `ToolHost` capability service (the `T` in LIATE).
+namespace liate.tools
+
+/// How a tool server or capability is reached at runtime.
+@derive(Copy, Eq, Show)
+pub enum Transport {
+    Builtin
+    McpStdio
+    McpHttp
+    WorkerBinding
+}
+
+/// Declaration of one tool or MCP server exposed to an agent.
+@derive(Eq, Show)
+pub struct ToolSpec {
+    pub name: str
+    pub transport: Transport
+    pub endpoint: str = ""
+    pub args: Vec<str> = []
+}
+
+/// Diagnostic error when validating tool permissions or edge compatibility.
+@derive(Eq, Show)
+pub struct Error {
+    pub kind: Error.Kind
+    pub message: str
+}
+
+/// Error categories for tool registry checks.
+@derive(Copy, Eq, Show)
+pub enum Error.Kind {
+    NotFound
+    DeniedByGrant
+    UnsupportedOnTarget
+}
+
+/// Registry holding tools available to an agent (`pub fn tools()`).
+pub struct Registry {
+    pub items: Vec<ToolSpec> = []
+}
+
+/// Creates an empty tool registry.
+pub fn Registry.new() -> Registry {
+    Registry {}
+}
+
+/// Registers a built-in tool by name.
+pub fn Registry.add_builtin(move r: Registry, move name: str) -> Registry {
+    let items = r.items
+    items.push(ToolSpec { name, transport: .Builtin })
+    Registry { items }
+}
+
+/// Registers a local `stdio` MCP server (native target only; disallowed on Cloudflare Workers).
+pub fn Registry.mcp_stdio(move r: Registry, move name: str, move command: str, move args: Vec<str>) -> Registry {
+    let items = r.items
+    items.push(ToolSpec { name, transport: .McpStdio, endpoint: command, args })
+    Registry { items }
+}
+
+/// Registers a remote HTTP MCP server (works on both native and Cloudflare Workers).
+pub fn Registry.add_mcp_http(move r: Registry, move name: str, move url: str) -> Registry {
+    let items = r.items
+    items.push(ToolSpec { name, transport: .McpHttp, endpoint: url })
+    Registry { items }
+}
+
+/// Registers a Cloudflare Workers binding tool (AI, D1, KV, or R2).
+pub fn Registry.add_worker_binding(move r: Registry, move name: str, move binding: str) -> Registry {
+    let items = r.items
+    items.push(ToolSpec { name, transport: .WorkerBinding, endpoint: binding })
+    Registry { items }
+}
+
+/// Returns `true` when `grants` authorizes `tool_name` (supports exact match or `prefix.*`).
+pub fn is_granted(grants: [str], tool_name: str) -> bool {
+    for pattern in grants {
+        if pattern == tool_name {
+            return true
+        }
+        if pattern.ends_with(".*") {
+            let prefix_len = pattern.len() - 1
+            let prefix = pattern[0..prefix_len]
+            if tool_name.starts_with(prefix) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Validates that a tool can run on the selected runtime target (`env_target`).
+pub fn check_target_compatible(spec: ToolSpec, env_target: liate.environment.Target) fails { Error } {
+    if env_target is .CloudflareWorker && spec.transport is .McpStdio {
+        fail Error {
+            kind: .UnsupportedOnTarget,
+            message: "tool '${spec.name}' uses stdio MCP, which cannot run on Cloudflare Workers; use McpHttp or WorkerBinding",
+        }
+    }
+}
+
+/// Ensures a node's grant list permits calling `tool_name` on `env_target`.
+pub fn authorize(r: Registry, grants: [str], tool_name: str, env_target: liate.environment.Target) fails { Error } {
+    if !is_granted(grants, tool_name) {
+        fail Error {
+            kind: .DeniedByGrant,
+            message: "node grant list does not allow tool '$tool_name'",
+        }
+    }
+    for spec in r.items {
+        if spec.name == tool_name || (spec.name.len() > 0 && tool_name.starts_with("${spec.name}.")) {
+            check_target_compatible(spec, env_target)?
+            return
+        }
+    }
+    fail Error {
+        kind: .NotFound,
+        message: "tool '$tool_name' is not registered",
+    }
+}
+
+/// Pure capability for executing an authorized MCP or built-in tool call.
+pub service ToolHost {
+    fn call(tool_name: str, args_json: str) -> str fails { Error }
+}
+
+/// Deterministic mock tool host returning a synthetic observation without I/O.
+pub layer ToolHost.Mock: ToolHost {
+    fn call(tool_name: str, args_json: str) -> str {
+        "mock:$tool_name($args_json)"
+    }
+}
+
+/// Fail-closed tool host denying every call (useful for verifying recovery paths).
+pub layer ToolHost.DenyAll: ToolHost {
+    fn call(tool_name: str, _args_json: str) -> str fails { Error } {
+        fail Error {
+            kind: .DeniedByGrant,
+            message: "tool '$tool_name' denied by ToolHost.DenyAll",
+        }
+    }
+}

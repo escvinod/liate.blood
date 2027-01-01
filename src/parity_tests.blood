@@ -1,0 +1,157 @@
+/// Pure VM unit tests covering 5-layer LIATE parity modules ported from `liate.cpp`.
+namespace liate.tests
+
+test "llm provider registry routes dynamically without hardcoded model names" {
+    assert liate.llm.builtin_providers().len() >= 10
+    let .Some(s) = liate.llm.find_provider("Sarvam") else { assert false }
+    assert s.id == "sarvam" && s.auth_scheme is .Sarvam
+    let .Some(a) = liate.llm.find_provider("anthropic") else { assert false }
+    assert a.auth_scheme is .Anthropic
+    let .Some(d1) = liate.llm.detect_provider_from_model("@cf/vendor/model") else { assert false }
+    assert d1 == "cloudflare"
+    let .Some(d2) = liate.llm.detect_provider_from_model("custom-gw/any-model") else { assert false }
+    assert d2 == "custom-gw"
+    assert liate.llm.detect_provider_from_model("bare-model-name") is .None
+    let (p1, m1) = liate.llm.split_provider_model("@cf/vendor/model")
+    assert p1 == "cloudflare" && m1 == "@cf/vendor/model"
+    let (p2, m2) = liate.llm.split_provider_model("groq/any-model")
+    assert p2 == "groq" && m2 == "any-model"
+    let h_sarvam = liate.llm.build_auth_headers(liate.llm.find_provider("sarvam"), "k1")
+    assert h_sarvam.len() == 2
+    let h_anth = liate.llm.build_auth_headers(liate.llm.find_provider("anthropic"), "k2")
+    assert h_anth.len() == 2 && h_anth[0] == "x-api-key: k2"
+    let h_dg = liate.llm.build_auth_headers(liate.llm.find_provider("deepgram"), "k3")
+    assert h_dg.len() == 1 && h_dg[0] == "Authorization: Token k3"
+    let h_ol = liate.llm.build_auth_headers(liate.llm.find_provider("ollama"), "ignored")
+    assert h_ol.is_empty()
+    assert liate.llm.clean_base_url("https://api.openai.com/v1///") == "https://api.openai.com/v1"
+}
+
+test "llm parse_chat_reply supports openai anthropic and cloudflare shapes" {
+    let oai = "{\"choices\":[{\"message\":{\"content\":\"hi oai\"}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}"
+    let .Ok(r1) = try liate.llm.parse_chat_reply(oai) else { assert false }
+    assert r1.content == "hi oai" && r1.prompt_tokens == 3 && r1.completion_tokens == 2 && r1.total_tokens == 5
+
+    let anth = "{\"content\":[{\"type\":\"text\",\"text\":\"hi anth\"}],\"usage\":{\"input_tokens\":4,\"output_tokens\":6}}"
+    let .Ok(r2) = try liate.llm.parse_chat_reply(anth) else { assert false }
+    assert r2.content == "hi anth" && r2.total_tokens == 10
+
+    let cf = "{\"result\":{\"response\":\"hi cf\"}}"
+    let .Ok(r3) = try liate.llm.parse_chat_reply(cf) else { assert false }
+    assert r3.content == "hi cf"
+
+    let tc_json = "{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"my_tool\",\"arguments\":\"{\\\"x\\\":1}\"}}]}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4}}"
+    let .Ok(r4) = try liate.llm.parse_chat_reply(tc_json) else { assert false }
+    assert r4.tool_calls.len() == 1 && r4.tool_calls[0].id == "c1"
+    assert r4.tool_calls[0].name == "my_tool" && r4.tool_calls[0].args_json == "{\"x\":1}"
+    assert r4.total_tokens == 14
+}
+
+test "llm sse parser merges text reasoning usage and tool calls" {
+    let raw = "data: {\"model\":\"m1\",\"choices\":[{\"delta\":{\"reasoning\":\"think...\"}}]}\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\",\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"get_\",\"arguments\":\"{\\\"a\\\":\"}}]}}]}\ndata: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"time\",\"arguments\":\"1}\"}}]}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\ndata: [DONE]"
+    let resp = liate.llm.parse_sse_text(raw, "fallback")
+    assert resp.model == "m1"
+    assert resp.reasoning == "think..."
+    assert resp.text == "Hello"
+    assert resp.usage.total_tokens == 15
+    assert resp.tool_calls.len() == 1
+    assert resp.tool_calls[0].id == "c1"
+    assert resp.tool_calls[0].name == "get_time"
+    assert resp.tool_calls[0].args_raw == "{\"a\":1}"
+}
+
+test "integration knowledge manager searches exact words lexically and by cosine" {
+    let mgr = liate.integration.KnowledgeManager.new()
+    mgr.add(liate.integration.KnowledgeDoc { id: "d1", content: "Blood uses explicit caps permissions", embedding: [1.0, 0.0] })
+    mgr.add(liate.integration.KnowledgeDoc { id: "d2", content: "Scatter headless agents via webhooks", embedding: [0.0, 1.0] })
+    assert mgr.total_chars() > 20
+    let lex = mgr.search("caps caps blood", 1)
+    assert lex.len() == 1 && lex[0].id == "d1" && lex[0].score == 1.0
+    assert mgr.search("cat", 5).is_empty()
+    let vec_q: Vec<f64> = [0.1, 0.99]
+    let vec_hits = mgr.search_vector(vec_q.view_of(), 1)
+    assert vec_hits.len() == 1 && vec_hits[0].id == "d2" && vec_hits[0].score > 0.9
+}
+
+test "tools eval_math evaluates safely and rejects bad inputs" {
+    assert liate.tools.builtin_catalog().len() == 3
+    let .Ok(v1) = try liate.tools.eval_math("(2 + 3) * 4 - 6 / 2") else { assert false }
+    assert v1 == 17.0
+    let .Ok(v2) = try liate.tools.eval_math("2 ^ 3 ^ 2") else { assert false }
+    assert v2 == 512.0
+    let .Err(_) = try liate.tools.eval_math("10 / 0") else { assert false }
+    let .Err(_) = try liate.tools.eval_math("1.2.3 + 1") else { assert false }
+    let .Err(_) = try liate.tools.eval_math(". + 1") else { assert false }
+    let .Err(_) = try liate.tools.eval_math("bad()") else { assert false }
+}
+
+test "environment policies enforce path boundaries and case-insensitive hosts" {
+    let env = liate.environment.Environment.sandbox()
+        .allow_read("data")
+        .allow_write("out")
+        .allow_host("api.cloudflare.com")
+    assert env.can_read("data/notes.md")
+    assert env.can_read("data/v1..v2.md")
+    assert !env.can_read("data_secrets/key.txt")
+    assert !env.can_read("data/../secret.txt")
+    assert env.can_write("out/report.json")
+    assert !env.can_write("out_evil/pwn.json")
+    assert env.can_connect("API.Cloudflare.COM")
+    assert !env.can_connect("evil.example")
+}
+
+test "environment tracer computes percentiles and exports otlp json" {
+    let tr = liate.environment.Tracer.new("liate-test")
+    tr.record(liate.environment.SpanRecord { trace_id: "t1", span_id: "s1", name: "llm.call", kind: .Llm, duration_ms: 10.0 })
+    tr.record(liate.environment.SpanRecord { trace_id: "t1", span_id: "s2", name: "llm.call", kind: .Llm, duration_ms: 20.0 })
+    tr.record(liate.environment.SpanRecord { trace_id: "t1", span_id: "s3", parent_span_id: "s1", name: "llm.call", kind: .Llm, duration_ms: 30.0, status: "error", error_message: "boom" })
+    let .Some(st) = tr.stats_for("llm.call") else { assert false }
+    assert st.count == 3 && st.error_count == 1
+    assert st.min_ms == 10.0 && st.p50_ms == 20.0 && st.max_ms == 30.0
+    let otlp = tr.export_otlp_json()
+    assert otlp.contains("liate-test") && otlp.contains("llm.call") && otlp.contains("parentSpanId") && otlp.contains("errorMessage")
+}
+
+test "graph verify rejects duplicate node ids" {
+    let g = liate.agent.Graph.new("start")
+        .step("start", "fast", "END")
+        .step("start", "fast", "END")
+    let report = g.verify()
+    assert !report.is_clean()
+}
+
+test "aum module rejects root liate.json deploy manifest" {
+    let proj = "{\"name\":\"my-proj\",\"agents\":[{\"id\":\"a1\",\"path\":\"./a1.json\"}]}"
+    let .Err(e) = try liate.aum.parse_module_str(proj) else { assert false }
+    assert e.message.contains("not an agent file")
+}
+
+test "agent loop guard templates eval scorers and a2a card" {
+    let lg = liate.agent.LoopGuard.new(4)
+    assert lg.before("fp1") is .Allow
+    lg.record("fp1", "err1", true)
+    lg.record("fp1", "err2", true)
+    assert lg.before("fp1") is .Nudge
+    lg.record("fp1", "err3", true)
+    assert lg.before("fp1") is .Stop
+
+    let vars: Vec<liate.agent.TemplateVar> = [
+        liate.agent.TemplateVar { key: "goal", value: "ship" },
+    ]
+    assert liate.agent.interpolate_template("Plan: {{goal}}", vars.view_of()) == "Plan: ship"
+
+    assert liate.agent.score_exact("ok", " ok ").passed
+    assert liate.agent.score_contains("heart", "the heart").passed
+    assert liate.agent.score_valid_json("{\"a\":1}").passed
+    assert !liate.agent.score_valid_json("nope").passed
+    assert liate.agent.score_latency_under(100.0, 42.0).passed
+
+    let card = liate.agent.build_a2a_card(liate.agent.A2aCardSpec {
+        name: "liate",
+        version: "0.6.1",
+        description: "heart",
+        base_url: "http://localhost:7071/",
+    })
+    assert card.contains("\"protocolVersion\":\"1.0\"")
+    assert card.contains("http://localhost:7071/a2a")
+}

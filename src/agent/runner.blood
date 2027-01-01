@@ -1,0 +1,180 @@
+/// `liate.agent`: side-effect-explicit ReAct node runner composing all LIATE capability services.
+namespace liate.agent
+
+/// Category describing why a pure ReAct node stopped early.
+@derive(Copy, Eq, Show)
+pub enum RunError.Kind {
+    BlockedByGuardrail
+    ApprovalRequired
+    BudgetExceeded
+    MaxIterations
+    LoopDetected
+    ToolFailed
+}
+
+/// Structured error emitted when a pure ReAct node stops early.
+@derive(Eq, Show)
+pub struct RunError {
+    pub kind: RunError.Kind
+    pub message: str
+}
+
+/// Result returned when a pure ReAct node completes cleanly.
+@derive(Eq, Show)
+pub struct RunOutput {
+    pub text: str
+    pub steps: u64
+    pub tokens: u64
+}
+
+/// Executes one graph node's ReAct loop purely through Blood effects
+/// (`Llm`, `ToolHost`, `TraceLog`). With `caps: []`, the compiler guarantees
+/// zero hidden filesystem, network, or process side effects.
+pub fn run_react_node(
+    node: NodeSpec,
+    guardrails: Guardrails,
+    registry: liate.tools.Registry,
+    target: liate.environment.Target,
+    budget: liate.llm.Budget,
+    react_cfg: ReactConfig,
+    prompt: str,
+) -> RunOutput needs { liate.llm.Llm, liate.tools.ToolHost, liate.environment.TraceLog } fails { RunError } {
+    let clean_prompt = match guardrails.check_input(prompt) {
+        .Allowed { text } => text
+        .Blocked { reason } => fail RunError {
+            kind: .BlockedByGuardrail,
+            message: reason,
+        }
+    }
+
+    let usage = liate.llm.Usage {}
+    let history: Vec<ActionSignature> = []
+    let current_prompt = clean_prompt
+    let iter: u64 = 0
+
+    while iter < react_cfg.max_iterations {
+        iter += 1
+        let llm_step = liate.llm.Llm.complete(node.model, current_prompt) catch {
+            err => fail RunError {
+                kind: .ToolFailed,
+                message: err.message,
+            }
+        }
+        usage.record(llm_step.tokens, budget) catch {
+            err => fail RunError {
+                kind: .BudgetExceeded,
+                message: err.message,
+            }
+        }
+
+        match llm_step.action {
+            .Finish { text } => {
+                let safe_text = match guardrails.check_output(text) {
+                    .Allowed { text: redacted } => redacted
+                    .Blocked { reason } => fail RunError {
+                        kind: .BlockedByGuardrail,
+                        message: reason,
+                    }
+                }
+                liate.environment.TraceLog.emit(liate.environment.TraceStep {
+                    step: usage.steps,
+                    node: node.id.clone(),
+                    model: node.model.clone(),
+                    tokens: llm_step.tokens,
+                    outcome: "finish",
+                })
+                return RunOutput {
+                    text: safe_text,
+                    steps: usage.steps,
+                    tokens: usage.tokens,
+                }
+            }
+            .CallTool { tool, args_json } => {
+                // Approval gates NEVER auto-recover — always hard stop.
+                if guardrails.needs_approval(tool) {
+                    fail RunError {
+                        kind: .ApprovalRequired,
+                        message: "tool '$tool' requires human approval",
+                    }
+                }
+
+                history.push(ActionSignature {
+                    tool: tool.clone(),
+                    args_json: args_json.clone(),
+                })
+                if react_cfg.detect_loops && is_react_looping(history.view_of()) {
+                    liate.environment.TraceLog.emit(liate.environment.TraceStep {
+                        step: usage.steps,
+                        node: "${node.id}:$tool",
+                        model: node.model.clone(),
+                        tokens: llm_step.tokens,
+                        outcome: "loop_guard",
+                    })
+                    fail RunError {
+                        kind: .LoopDetected,
+                        message: "repeated tool call '$tool' halted by loop guard",
+                    }
+                }
+
+                let grant_ok = try liate.tools.authorize(registry, node.tools.view_of(), tool, target)
+                let obs = match grant_ok {
+                    .Err(err) => {
+                        if react_cfg.recover_tool_errors {
+                            liate.environment.TraceLog.emit(liate.environment.TraceStep {
+                                step: usage.steps,
+                                node: "${node.id}:$tool",
+                                model: node.model.clone(),
+                                tokens: llm_step.tokens,
+                                outcome: "error_recovered",
+                            })
+                            format_error_observation(tool, err.message)
+                        } else {
+                            fail RunError {
+                                kind: .ToolFailed,
+                                message: err.message,
+                            }
+                        }
+                    }
+                    .Ok(()) => {
+                        let call_res = try liate.tools.ToolHost.call(tool, args_json)
+                        match call_res {
+                            .Ok(output) => {
+                                liate.environment.TraceLog.emit(liate.environment.TraceStep {
+                                    step: usage.steps,
+                                    node: "${node.id}:$tool",
+                                    model: node.model.clone(),
+                                    tokens: llm_step.tokens,
+                                    outcome: "observe",
+                                })
+                                output
+                            }
+                            .Err(err) => {
+                                if react_cfg.recover_tool_errors {
+                                    liate.environment.TraceLog.emit(liate.environment.TraceStep {
+                                        step: usage.steps,
+                                        node: "${node.id}:$tool",
+                                        model: node.model.clone(),
+                                        tokens: llm_step.tokens,
+                                        outcome: "error_recovered",
+                                    })
+                                    format_error_observation(tool, err.message)
+                                } else {
+                                    fail RunError {
+                                        kind: .ToolFailed,
+                                        message: err.message,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                current_prompt = obs
+            }
+        }
+    }
+
+    fail RunError {
+        kind: .MaxIterations,
+        message: "node '${node.id}' reached max iterations (${react_cfg.max_iterations})",
+    }
+}

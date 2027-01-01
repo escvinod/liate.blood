@@ -1,0 +1,122 @@
+/// Pure VM unit tests for `liate.aum` and `liate.om` (ported from `liate.cpp` AUM & OM specs).
+namespace liate.tests
+
+test "aum semver parses compares and checks ranges" {
+    let .Some(p) = liate.aum.parse_semver("v1.2.3-alpha.1+build.7") else { assert false }
+    assert p.major == 1 && p.minor == 2 && p.patch == 3
+    assert p.prerelease.len() == 2
+    assert p.build == "build.7"
+
+    let .Ok(c1) = try liate.aum.compare_semver("0.6.0", "0.5.9") else { assert false }
+    assert c1 == 1
+    let .Ok(c2) = try liate.aum.compare_semver("1.0.0-alpha.2", "1.0.0-alpha.10") else { assert false }
+    assert c2 == -1
+    let .Ok(c3) = try liate.aum.compare_semver("1.0.0-rc.1", "1.0.0") else { assert false }
+    assert c3 == -1
+
+    let .Ok(r1) = try liate.aum.satisfies_version_range("0.6.0", "^0.6.0") else { assert false }
+    assert r1
+    let .Ok(r2) = try liate.aum.satisfies_version_range("0.7.0", "~0.6.0") else { assert false }
+    assert !r2
+    let .Ok(()) = try liate.aum.assert_min_version(">=0.5.0", "test-agent") else { assert false }
+}
+
+test "aum dag produces parallel waves and rejects cycles" {
+    let dag_src = "{\"nodes\":{\"fetch\":{\"prompt\":\"f\"},\"parse\":{\"dependsOn\":[\"fetch\"]},\"lint\":{\"dependsOn\":[\"fetch\"]},\"report\":{\"dependsOn\":[\"parse\",\"lint\"]}}}"
+    let .Ok(dag_val) = try std.json.Value.parse(dag_src) else { assert false }
+    let .Ok(topo) = try liate.aum.validate_dag(dag_val) else { assert false }
+    assert topo.waves.len() == 3
+    assert topo.waves[0].len() == 1 && topo.waves[0][0] == "fetch"
+    assert topo.waves[1].len() == 2
+    assert topo.waves[2].len() == 1 && topo.waves[2][0] == "report"
+    assert topo.terminals.len() == 1 && topo.terminals[0] == "report"
+    let json = liate.aum.topology_to_json(topo)
+    assert json.contains("\"waves\"")
+
+    let cyc_src = "{\"nodes\":{\"a\":{\"dependsOn\":[\"b\"]},\"b\":{\"dependsOn\":[\"a\"]}}}"
+    let .Ok(cyc_val) = try std.json.Value.parse(cyc_src) else { assert false }
+    let .Err(e) = try liate.aum.validate_dag(cyc_val) else { assert false }
+    assert e.message.contains("Cycle detected")
+}
+
+test "aum graph validates entry and edge targets" {
+    let ok_src = "{\"entry\":\"start\",\"nodes\":{\"start\":{},\"review\":{}},\"edges\":[{\"from\":\"start\",\"to\":\"review\"},{\"from\":\"review\",\"routes\":{\"pass\":\"__end__\",\"retry\":\"start\"}}]}"
+    let .Ok(ok_val) = try std.json.Value.parse(ok_src) else { assert false }
+    let .Ok(()) = try liate.aum.validate_graph(ok_val) else { assert false }
+
+    let bad_src = "{\"entry\":\"missing\",\"nodes\":{\"start\":{}}}"
+    let .Ok(bad_val) = try std.json.Value.parse(bad_src) else { assert false }
+    let .Err(e) = try liate.aum.validate_graph(bad_val) else { assert false }
+    assert e.message.contains("Entry node")
+}
+
+test "aum module normalizes lowercase shorthand and titlecase" {
+    let lower = "{\"specVersion\":\"1.0\",\"llm\":\"sarvam/sarvam-105b\",\"integration\":{\"memory\":\"sessions/demo\"},\"agent\":{\"name\":\"demo\",\"version\":\"0.6.0\",\"maxSteps\":5,\"strategy\":\"react\"},\"tools\":[],\"environment\":{\"SARVAM_API_KEY\":\"$$SARVAM_API_KEY\"}}"
+    let .Ok(m1) = try liate.aum.parse_module_str(lower) else { assert false }
+    assert m1.agent_name == "demo"
+    assert m1.agent_version == "0.6.0"
+    assert m1.max_steps == 5
+    assert m1.strategy == "react"
+    assert m1.env_entries.len() == 1
+
+    let short = "{\"L\":{\"fast\":\"cloudflare/auto\",\"default\":\"sarvam/auto\"},\"A\":\"mini\",\"E\":\"blood\"}"
+    let .Ok(m2) = try liate.aum.parse_module_str(short) else { assert false }
+    assert m2.agent_name == "mini"
+    assert m2.max_steps == 10
+
+    let title = "{\"LLM\":{\"provider\":\"cloudflare\",\"model\":\"auto\"},\"Agent\":{\"name\":\"cap-agent\",\"maxSteps\":999}}"
+    let .Ok(m3) = try liate.aum.parse_module_str(title) else { assert false }
+    assert m3.agent_name == "cap-agent"
+    assert m3.max_steps == 100
+}
+
+test "om redact masks secrets bearer tokens prefixes and sensitive keys" {
+    assert liate.om.mask_secret_value("") == "[REDACTED]"
+    assert liate.om.mask_secret_value("short") == "***"
+    assert liate.om.mask_secret_value("abcd12345678wxyz") == "abcd***wxyz"
+
+    let secrets: Vec<str> = ["supersecretvalue"]
+    let msg = "hdr Authorization: Bearer tok123456789 end sk-live1234567890 key=supersecretvalue g=AIzaSyDummyKey1234567890"
+    let clean = liate.om.redact_string(msg, secrets)
+    assert !clean.contains("tok123456789")
+    assert !clean.contains("sk-live1234567890")
+    assert !clean.contains("supersecretvalue")
+    assert !clean.contains("AIzaSyDummyKey1234567890")
+    assert clean.contains("Bearer tok1***6789")
+
+    let obj_src = "{\"api_key\":\"my_very_long_key_99\",\"note\":\"ok\"}"
+    let .Ok(obj) = try std.json.Value.parse(obj_src) else { assert false }
+    let redacted = liate.om.redact_json_value(obj, [])
+    assert !redacted.contains("my_very_long_key_99")
+    assert redacted.contains("\"note\":\"ok\"")
+}
+
+test "om extract_json_payload handles direct fenced and mixed prose" {
+    let .Ok(v1) = try liate.om.extract_json_payload("{\"ok\":true}") else { assert false }
+    assert v1.is_object()
+
+    let fenced = "Here is the result:\n```json\n{\"count\":3}\n```\nDone."
+    let .Ok(v2) = try liate.om.extract_json_payload(fenced) else { assert false }
+    assert v2.is_object() && v2.encode().contains("\"count\":3")
+
+    let mixed = "Summary: {\"msg\":\"brace } inside str\"} trailing."
+    let .Ok(v3) = try liate.om.extract_json_payload(mixed) else { assert false }
+    assert v3.is_object() && v3.encode().contains("brace } inside str")
+}
+
+test "om prepare_run_plan resolves model tag and env secrets safely" {
+    let spec_src = "{\"llm\":{\"fast\":{\"provider\":\"cloudflare\",\"model\":\"llama-fast\"},\"default\":\"sarvam/main\"},\"agent\":{\"name\":\"runner\",\"version\":\"1.0.0\",\"maxSteps\":8},\"environment\":{\"target\":\"cloudflare-workers\",\"API_KEY\":\"$$API_KEY\"}}"
+    let .Ok(spec_val) = try std.json.Value.parse(spec_src) else { assert false }
+    let env: Vec<liate.aum.EnvEntry> = [
+        liate.aum.EnvEntry { key: "API_KEY", value: "sk-test-secret-9999" },
+    ]
+    let .Ok(plan) = try liate.om.prepare_run_plan(spec_val, env, "fast") else { assert false }
+    assert plan.model == "cloudflare/llama-fast"
+    assert plan.agent_name == "runner"
+    assert plan.max_steps == 8
+    assert plan.secret_values.len() == 1
+    let encoded = liate.om.plan_to_json(plan)
+    assert !encoded.contains("sk-test-secret-9999")
+    assert encoded.contains("sk-t***9999")
+    assert encoded.contains("\"target\":\"cloudflare-workers\"")
+}

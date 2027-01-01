@@ -1,0 +1,44 @@
+name = "liate-agent"
+main = "index.mjs"
+compatibility_date = "2026-12-01"
+
+# Bundle the freestanding zero-import Blood Wasm core directly from studio/engine/.
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+fallthrough = true
+
+# Serve the dark-mode ADE Studio from Cloudflare's edge CDN (zero script-size cost).
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/v1/*", "/agents/*", "/a2a", "/aum/*", "/om/*", "/.well-known/*"]
+
+# Free-tier Workers AI binding (10,000 Neurons/day free — zero API key required).
+[ai]
+binding = "AI"
+
+[vars]
+AGENT_NAME = "heart"
+
+# Optional Bearer token enabling RFC 9728 OAuth 2.1 challenge (401 + WWW-Authenticate).
+# Set via: npx wrangler secret put MCP_AUTH_TOKEN
+# Optional authorization server URL advertised in /.well-known/oauth-protected-resource:
+# OAUTH_AUTHORIZATION_SERVER = "https://your-auth-server.example"
+
+# Optional D1 checkpoint database
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "liate-checkpoints"
+# database_id = "REPLACE_WITH_ID"
+
+# Optional KV store for persistent REST CRUD (/v1/agents, /v1/skills, /v1/mcp)
+# [[kv_namespaces]]
+# binding = "LIATE_KV"
+# id = "REPLACE_WITH_ID"
+
+# Optional R2 trace archive
+# [[r2_buckets]]
+# binding = "TRACES"
+# bucket_name = "liate-traces"

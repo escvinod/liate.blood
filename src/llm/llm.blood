@@ -1,0 +1,118 @@
+/// `liate.llm`: model providers, dynamic model slots, step/token budgets, and `Spec`.
+namespace liate.llm
+
+/// Supported model provider families.
+@derive(Copy, Eq, Show)
+pub enum Provider {
+    OpenAiCompatible
+    Anthropic
+    WorkersAi
+    Sarvam
+    Mock
+}
+
+/// Configuration for one named model slot.
+@derive(Eq, Show)
+pub struct ModelSpec {
+    pub alias: str
+    pub provider: Provider
+    pub model: str
+    pub api_key_env: str = ""
+    pub base_url: str = ""
+}
+
+/// Execution limits preventing runaway loops or costs.
+@derive(Copy, Eq, Show)
+pub struct Budget {
+    pub max_steps: u64 = 12
+    pub max_tokens: u64 = 60_000
+}
+
+/// Cumulative usage recorded across an agent run.
+@derive(Copy, Eq, Show)
+pub struct Usage {
+    pub steps: u64 = 0
+    pub tokens: u64 = 0
+}
+
+/// Errors reported when configuring models, recording usage, or parsing replies.
+@derive(Eq, Show)
+pub struct Error {
+    pub kind: Error.Kind
+    pub message: str
+}
+
+/// Error category for LLM configuration and budget checks.
+@derive(Copy, Eq, Show)
+pub enum Error.Kind {
+    BudgetExceeded
+    ModelNotFound
+    InvalidConfig
+}
+
+/// Advances usage and fails closed if step or token limits would be exceeded.
+pub fn Usage.record(mut u: Usage, added_tokens: u64, budget: Budget) fails { Error } {
+    if u.steps >= budget.max_steps {
+        fail Error {
+            kind: .BudgetExceeded,
+            message: "step budget exceeded (${u.steps}/${budget.max_steps})",
+        }
+    }
+    let next_tokens = u.tokens.checked_add(added_tokens) catch {
+        std.Overflow { .. } => fail Error {
+            kind: .BudgetExceeded,
+            message: "token counter overflow",
+        }
+    }
+    if next_tokens > budget.max_tokens {
+        fail Error {
+            kind: .BudgetExceeded,
+            message: "token budget exceeded ($next_tokens/${budget.max_tokens})",
+        }
+    }
+    u.steps += 1
+    u.tokens = next_tokens
+}
+
+/// Declarative LLM configuration built fluently in `agent.blood` (`pub fn llm()`).
+pub struct Spec {
+    pub budget: Budget = Budget {}
+    pub models: Vec<ModelSpec> = []
+}
+
+/// Creates an empty LLM configuration with default budgets.
+pub fn Spec.new() -> Spec {
+    Spec {}
+}
+
+/// Overrides step and token budget limits.
+pub fn Spec.with_budget(move spec: Spec, max_steps: u64, max_tokens: u64) -> Spec {
+    Spec { budget: Budget { max_steps, max_tokens }, ..spec }
+}
+
+/// Registers a named model slot (references an env var name, never a literal secret).
+pub fn Spec.with_model(move spec: Spec, move model: ModelSpec) -> Spec {
+    let models = spec.models
+    models.push(move model)
+    Spec { models, ..spec }
+}
+
+/// Looks up a configured model slot by alias.
+pub fn Spec.find_model(spec: Spec, alias: str) -> Option<ModelSpec> {
+    for m in spec.models {
+        if m.alias == alias {
+            return .Some(m.clone())
+        }
+    }
+    .None
+}
+
+/// Validates that at least one model is configured with a positive step budget.
+pub fn Spec.validate(spec: Spec) fails { Error } {
+    if spec.budget.max_steps == 0 {
+        fail Error { kind: .InvalidConfig, message: "budget.max_steps must be > 0" }
+    }
+    if spec.models.is_empty() {
+        fail Error { kind: .InvalidConfig, message: "llm must configure at least one model" }
+    }
+}

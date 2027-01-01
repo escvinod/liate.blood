@@ -1,0 +1,167 @@
+/// `liate.agent`: Strategy modes, CodeAct loop guard, multi-agent topologies, template engine,
+/// eval scorers & A2A v1.0 Agent Card builder (pure Blood port of `liate.cpp` `orchestrator.hpp`).
+namespace liate.agent
+
+/// Agent execution strategy.
+@derive(Copy, Eq, Show)
+pub enum Strategy {
+    Auto
+    ReAct
+    CodeAct
+}
+
+/// Coordination topology for multi-agent teams.
+@derive(Copy, Eq, Show)
+pub enum MultiAgentMode {
+    Sequential
+    Parallel
+    Supervisor
+    Debate
+    Consensus
+    Router
+}
+
+/// Verdict emitted by `LoopGuard.before()` preventing stuck retry loops.
+@derive(Copy, Eq, Show)
+pub enum LoopVerdict {
+    Allow
+    Nudge
+    Stop
+}
+
+/// History record used by `LoopGuard`.
+@derive(Eq, Show)
+pub struct LoopEntry {
+    pub action_fp: str
+    pub outcome_fp: str
+    pub failed: bool = false
+}
+
+/// Detects repeated identical actions or consecutive failures inside a rolling window.
+pub struct LoopGuard {
+    pub window: u64 = 6
+    pub history: Vec<LoopEntry> = []
+}
+
+/// Creates a new loop guard with rolling window size `window`.
+pub fn LoopGuard.new(window: u64) -> LoopGuard {
+    LoopGuard { window: if window == 0 { 6 } else { window } }
+}
+
+/// Checks whether `action_fp` should proceed, be nudged, or stop.
+pub fn LoopGuard.before(lg: LoopGuard, action_fp: str) -> LoopVerdict {
+    let repeats: u64 = 0
+    let fails: u64 = 0
+    for e in lg.history {
+        if e.action_fp == action_fp {
+            repeats += 1
+            if e.failed { fails += 1 }
+        }
+    }
+    if fails >= 3 || repeats >= 4 {
+        return .Stop
+    }
+    if fails >= 2 || repeats >= 2 {
+        return .Nudge
+    }
+    .Allow
+}
+
+/// Records one executed action outcome and trims history to `window`.
+pub fn LoopGuard.record(mut lg: LoopGuard, move action_fp: str, move outcome_fp: str, failed: bool) {
+    lg.history.push(LoopEntry { action_fp, outcome_fp, failed })
+    while lg.history.len() > lg.window {
+        let trimmed: Vec<LoopEntry> = []
+        for i in 1u64..lg.history.len() {
+            trimmed.push(lg.history[i].clone())
+        }
+        lg.history = trimmed
+    }
+}
+
+/// Simple template key-value pair for `interpolate_template`.
+@derive(Eq, Show)
+pub struct TemplateVar {
+    pub key: str
+    pub value: str
+}
+
+priv fn replace_var(text: str, needle: str, replacement: str) -> str {
+    let out = ""
+    let cursor: u64 = 0
+    while cursor < text.len() {
+        let slice = text[cursor..text.len()].clone()
+        let hit = try slice.find(needle)
+        if hit is .Ok(offset) {
+            out = "$out${slice[0..offset]}$replacement"
+            cursor = cursor + offset + needle.len()
+        } else {
+            out = "$out$slice"
+            break
+        }
+    }
+    out
+}
+
+/// Interpolates `{{key}}` placeholders inside a prompt or step template.
+pub fn interpolate_template(tpl: str, vars: [TemplateVar]) -> str {
+    let out = tpl.clone()
+    for v in vars {
+        out = replace_var(out, "{{${v.key}}}", v.value)
+    }
+    out
+}
+
+/// Outcome returned by a deterministic eval scorer.
+@derive(Eq, Show)
+pub struct EvalScore {
+    pub scorer: str
+    pub passed: bool
+    pub score: f64
+}
+
+/// Exact-match string eval scorer.
+pub fn score_exact(expected: str, actual: str) -> EvalScore {
+    let ok = expected.trim() == actual.trim()
+    EvalScore { scorer: "exact_match", passed: ok, score: if ok { 1.0 } else { 0.0 } }
+}
+
+/// Substring containment eval scorer.
+pub fn score_contains(expected: str, actual: str) -> EvalScore {
+    let ok = actual.contains(expected)
+    EvalScore { scorer: "contains", passed: ok, score: if ok { 1.0 } else { 0.0 } }
+}
+
+/// Valid-JSON eval scorer.
+pub fn score_valid_json(actual: str) -> EvalScore {
+    let ok = match try std.json.Value.parse(actual.trim()) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+    EvalScore { scorer: "valid_json", passed: ok, score: if ok { 1.0 } else { 0.0 } }
+}
+
+/// Latency-budget eval scorer.
+pub fn score_latency_under(budget_ms: f64, actual_ms: f64) -> EvalScore {
+    let ok = actual_ms <= budget_ms
+    EvalScore { scorer: "latency_under_ms", passed: ok, score: if ok { 1.0 } else { 0.0 } }
+}
+
+/// Input descriptor for `build_a2a_card` (avoids adjacent swappable string parameters).
+@derive(Eq, Show)
+pub struct A2aCardSpec {
+    pub name: str
+    pub version: str
+    pub description: str
+    pub base_url: str
+}
+
+/// Builds a Google A2A v1.0 Agent Card JSON descriptor for a LIATE agent.
+pub fn build_a2a_card(spec: A2aCardSpec) -> str {
+    let clean_base = if spec.base_url.ends_with("/") && spec.base_url.len() > 1 {
+        spec.base_url[0..(spec.base_url.len() - 1)].clone()
+    } else {
+        spec.base_url.clone()
+    }
+    "{\"name\":${std.json.encode<str>(spec.name)},\"version\":${std.json.encode<str>(spec.version)},\"description\":${std.json.encode<str>(spec.description)},\"url\":${std.json.encode<str>("$clean_base/a2a")},\"protocolVersion\":\"1.0\",\"capabilities\":{\"streaming\":true,\"pushNotifications\":false},\"defaultInputModes\":[\"text/plain\",\"application/json\"],\"defaultOutputModes\":[\"text/plain\",\"application/json\"]}"
+}

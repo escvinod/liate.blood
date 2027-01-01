@@ -1,0 +1,63 @@
+/// `liate.agent`: agent identity, version, intent, guardrails, and graph (the `A` in LIATE).
+namespace liate.agent
+
+/// Error reported when validating an agent specification.
+@derive(Eq, Show)
+pub struct Error {
+    pub kind: Error.Kind
+    pub message: str
+}
+
+/// Error category for agent validation.
+@derive(Copy, Eq, Show)
+pub enum Error.Kind {
+    InvalidConfig
+}
+
+/// Declarative agent specification built fluently in `agent.blood` (`pub fn agent()`).
+pub struct Agent {
+    pub name: str
+    pub version: str = "0.1.0"
+    pub instructions: str = ""
+    pub guardrails: Guardrails = Guardrails {}
+    pub graph: Graph = Graph { start: "" }
+}
+
+/// Starts a new agent definition with default version `"0.1.0"`.
+pub fn Agent.new(move name: str) -> Agent {
+    Agent { name }
+}
+
+/// Sets the semantic version for this agent definition.
+pub fn Agent.with_version(move a: Agent, move version: str) -> Agent {
+    Agent { version, ..a }
+}
+
+/// Sets the intent/system instructions (inline text or relative markdown file).
+pub fn Agent.with_instructions(move a: Agent, move instructions: str) -> Agent {
+    Agent { instructions, ..a }
+}
+
+/// Attaches input/output guardrails and tool approval policies.
+pub fn Agent.with_guardrails(move a: Agent, move guardrails: Guardrails) -> Agent {
+    Agent { guardrails, ..a }
+}
+
+/// Attaches the directed execution graph.
+pub fn Agent.with_graph(move a: Agent, move graph: Graph) -> Agent {
+    Agent { graph, ..a }
+}
+
+/// Validates agent identity, version, and static graph cleanliness.
+pub fn Agent.validate(a: Agent) fails { Error } {
+    if a.name.is_empty() {
+        fail Error { kind: .InvalidConfig, message: "agent name must not be empty" }
+    }
+    if a.version.is_empty() {
+        fail Error { kind: .InvalidConfig, message: "agent version must not be empty" }
+    }
+    let report = a.graph.verify()
+    if !report.is_clean() {
+        fail Error { kind: .InvalidConfig, message: "agent graph failed verification (${report.issues.len()} issues)" }
+    }
+}

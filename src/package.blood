@@ -1,0 +1,19 @@
+/// `liate`: pure-Blood core implementing the 5-layer LIATE architecture
+/// (`llm`, `integration`, `agent`, `tools`, `environment`).
+///
+/// Compile-time DAG order (lower batches cannot depend on higher batches):
+/// `llm`, `integration`, `environment` < `tools` < `agent` < `tests`.
+Package {
+    name: "liate"
+    caps: []
+    batches: [
+        Batch { name: "llm", include: ["src/llm/*.blood"] }
+        Batch { name: "integration", include: ["src/integration/*.blood"] }
+        Batch { name: "environment", include: ["src/environment/*.blood"] }
+        Batch { name: "tools", include: ["src/tools/*.blood"] }
+        Batch { name: "agent", include: ["src/agent/*.blood"] }
+        Batch { name: "aum", include: ["src/aum/*.blood"] }
+        Batch { name: "om", include: ["src/om/*.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/*_tests.blood"] }
+    ]
+}

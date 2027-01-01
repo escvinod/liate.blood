@@ -1,0 +1,164 @@
+/// `liate.environment`: deny-by-default sandbox policies, target mode, trace records,
+/// and the pure `TraceLog` capability service (the `E` in LIATE).
+namespace liate.environment
+
+/// Execution target separating native CLI runs from Cloudflare Workers Wasm isolates.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    Native
+    CloudflareWorker
+    Replay
+}
+
+/// Filesystem read/write allowlists.
+pub struct FsPolicy {
+    pub read: Vec<str> = []
+    pub write: Vec<str> = []
+}
+
+/// Outbound network host allowlist.
+pub struct NetPolicy {
+    pub allow: Vec<str> = []
+}
+
+/// Sandbox policy governing what an agent may access during execution.
+pub struct Environment {
+    pub target: Target = .Native
+    pub fs: FsPolicy = FsPolicy {}
+    pub net: NetPolicy = NetPolicy {}
+    pub checkpoint_db: str = ""
+    pub replay_dir: str = ""
+}
+
+/// Creates a deny-by-default local sandbox environment.
+pub fn Environment.sandbox() -> Environment {
+    Environment { target: .Native }
+}
+
+/// Creates a Cloudflare Workers Wasm environment (no local FS, host bridge handles TLS/D1/KV/R2).
+pub fn Environment.cloudflare() -> Environment {
+    Environment { target: .CloudflareWorker }
+}
+
+/// Creates a deterministic replay environment (zero live I/O).
+pub fn Environment.replay(move trace_dir: str) -> Environment {
+    Environment { target: .Replay, replay_dir: trace_dir }
+}
+
+/// Allows reading from a path prefix.
+pub fn Environment.allow_read(move e: Environment, move prefix: str) -> Environment {
+    let read = e.fs.read
+    read.push(move prefix)
+    let write = e.fs.write
+    Environment { fs: FsPolicy { read, write }, ..e }
+}
+
+/// Allows writing under a path prefix.
+pub fn Environment.allow_write(move e: Environment, move prefix: str) -> Environment {
+    let write = e.fs.write
+    write.push(move prefix)
+    let read = e.fs.read
+    Environment { fs: FsPolicy { read, write }, ..e }
+}
+
+/// Allows outbound HTTPS requests to an exact host.
+pub fn Environment.allow_host(move e: Environment, move host: str) -> Environment {
+    let allow = e.net.allow
+    allow.push(move host)
+    Environment { net: NetPolicy { allow }, ..e }
+}
+
+priv fn has_parent_escape(path: str) -> bool {
+    let norm = path.replace("\\", "/")
+    for seg in norm.split("/") {
+        if seg == ".." {
+            return true
+        }
+    }
+    false
+}
+
+priv fn matches_path_prefix(path: str, prefix: str) -> bool {
+    let norm_path = path.replace("\\", "/")
+    let norm_pref = prefix.replace("\\", "/")
+    if norm_pref.is_empty() {
+        return false
+    }
+    if norm_path == norm_pref {
+        return true
+    }
+    if norm_pref.ends_with("/") {
+        return norm_path.starts_with(norm_pref)
+    }
+    norm_path.starts_with("$norm_pref/")
+}
+
+/// Checks whether reading `path` is permitted under the environment policy.
+pub fn Environment.can_read(e: Environment, path: str) -> bool {
+    if e.target is .CloudflareWorker || has_parent_escape(path) {
+        return false
+    }
+    for prefix in e.fs.read {
+        if matches_path_prefix(path, prefix) {
+            return true
+        }
+    }
+    false
+}
+
+/// Checks whether writing `path` is permitted under the environment policy.
+pub fn Environment.can_write(e: Environment, path: str) -> bool {
+    if e.target is .CloudflareWorker || e.target is .Replay || has_parent_escape(path) {
+        return false
+    }
+    for prefix in e.fs.write {
+        if matches_path_prefix(path, prefix) {
+            return true
+        }
+    }
+    false
+}
+
+/// Checks whether contacting `host` is explicitly allowed (case-insensitive).
+pub fn Environment.can_connect(e: Environment, host: str) -> bool {
+    if e.target is .Replay {
+        return false
+    }
+    let target = std.text.ascii_lower_str(host.trim())
+    for allowed in e.net.allow {
+        if std.text.ascii_lower_str(allowed.trim()) == target {
+            return true
+        }
+    }
+    false
+}
+
+/// One deterministic step recorded in an execution trace for `$0` replay.
+@derive(std.Json, Eq, Show)
+pub struct TraceStep {
+    pub step: u64
+    pub node: str
+    pub model: str
+    pub tokens: u64
+    pub outcome: str
+}
+
+/// Encodes one trace step as a single compact JSONL record.
+pub fn TraceStep.to_jsonl(step: TraceStep) -> str {
+    std.json.encode<TraceStep>(step)
+}
+
+/// Decodes one JSONL trace record back into a typed step.
+pub fn TraceStep.from_jsonl(line: str) -> TraceStep fails { std.json.Bad } {
+    std.json.decode<TraceStep>(line)?
+}
+
+/// Pure capability for recording execution trace steps (`$0` replay and evals).
+pub service TraceLog {
+    fn emit(step: TraceStep)
+}
+
+/// Discards trace steps without touching disk or network.
+pub layer TraceLog.Null: TraceLog {
+    fn emit(_step: TraceStep) {}
+}

@@ -1,0 +1,93 @@
+{
+  "timestamp": "2026-12-31T18:01:05.399Z",
+  "host": {
+    "platform": "win32-x64",
+    "os_release": "10.0.26300",
+    "cpus": 16,
+    "cpu_model": "13th Gen Intel(R) Core(TM) i5-13500H",
+    "node": "v26.13.0"
+  },
+  "artifacts": {
+    "status": "qualified",
+    "liate_exe_bytes": 1744384,
+    "liate_exe_mib": 1.66,
+    "liate_wasm_bytes": 273902,
+    "liate_wasm_kib": 267.5,
+    "liate_wasm_gzip_bytes": 99382,
+    "liate_wasm_gzip_kib": 97.1,
+    "wasm_host_imports": 0,
+    "node_modules_required": false,
+    "blood_files": 41,
+    "unsafe_blocks": 0
+  },
+  "cold_start_ms": {
+    "status": "provisional",
+    "liate_exe_check_aum": {
+      "n": 15,
+      "min": 49.326,
+      "median": 58.862,
+      "p95": 72.104,
+      "max": 139.93,
+      "mean": 65.086
+    },
+    "liate_exe_replay": {
+      "n": 15,
+      "min": 49.281,
+      "median": 53.149,
+      "p95": 59.431,
+      "max": 59.962,
+      "mean": 53.555
+    },
+    "node_json_parse_floor": {
+      "n": 15,
+      "min": 120.229,
+      "median": 126.048,
+      "p95": 140.876,
+      "max": 146.553,
+      "mean": 128.897
+    },
+    "python_json_load_floor": {
+      "n": 15,
+      "min": 304.306,
+      "median": 314.452,
+      "p95": 336.664,
+      "max": 367.576,
+      "mean": 318.972
+    },
+    "speedup_vs_node_floor": 2.14,
+    "speedup_vs_python_floor": 5.34
+  },
+  "wasm_kernels": {
+    "status": "provisional",
+    "check_input": {
+      "iters": 1000,
+      "total_ms": 32.419,
+      "us_per_op": 32.42,
+      "ops_per_sec": 30846
+    },
+    "aum_parse": {
+      "iters": 1000,
+      "total_ms": 55.879,
+      "us_per_op": 55.88,
+      "ops_per_sec": 17896
+    },
+    "aum_validate_dag": {
+      "iters": 1000,
+      "total_ms": 30.011,
+      "us_per_op": 30.01,
+      "ops_per_sec": 33321
+    },
+    "om_redact": {
+      "iters": 1000,
+      "total_ms": 17.067,
+      "us_per_op": 17.07,
+      "ops_per_sec": 58594
+    },
+    "om_extract_json": {
+      "iters": 1000,
+      "total_ms": 7.817,
+      "us_per_op": 7.82,
+      "ops_per_sec": 127934
+    }
+  }
+}

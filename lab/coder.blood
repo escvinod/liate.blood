@@ -1,0 +1,65 @@
+/// Self-hosting `liate` coding agent: turns plain English into verified `.blood` files
+/// (writes inside `target/coder_sandbox/`, runs `blood check`, `blood lint`, `blood test`,
+/// verifies LIATE agents, fixes compiler errors automatically, and explains everything).
+namespace lab.coder
+
+pub fn llm() -> liate.llm.Spec {
+    liate.llm.Spec.new()
+        .with_budget(12, 40_000)
+        .with_model(liate.llm.ModelSpec.cloudflare("primary", liate.llm.MODEL_AUTO))
+}
+
+pub fn integration() -> liate.integration.Integrations {
+    liate.integration.Integrations.new()
+        .context("blood-cheat-sheet", "coder.md")
+}
+
+pub fn agent() -> liate.agent.Agent {
+    liate.agent.Agent.new("coder-agent")
+        .with_version("0.1.0")
+        .with_instructions("coder.md")
+        .with_guardrails(
+            liate.agent.Guardrails.new()
+                .on_input(.BlockSecrets)
+                .on_input(.MaxChars { limit: 4_000 })
+        )
+        .with_graph(
+            liate.agent.Graph.new("build")
+                .add_node(liate.agent.NodeSpec {
+                    id: "build",
+                    model: "primary",
+                    tools: ["coder.*"],
+                    edges: [liate.agent.Edge { label: "done", target: "END" }],
+                    max_visits: 1,
+                })
+        )
+}
+
+pub fn tools() -> liate.tools.Registry {
+    liate.tools.Registry.new()
+        .add_builtin("coder")
+}
+
+pub fn environment() -> liate.environment.Environment {
+    liate.environment.Environment.sandbox()
+        .allow_write("./target/coder_sandbox")
+        .allow_host(liate.llm.CLOUDFLARE_API_HOST.clone())
+}
+
+test "lab coder agent passes LIATE verification" {
+    let l = llm()
+    let .Ok(()) = try l.validate() else { assert false }
+
+    let a = agent()
+    let .Ok(()) = try a.validate() else { assert false }
+    assert a.guardrails.check_input("Write a prime checker agent") is .Allowed { .. }
+    assert a.guardrails.check_input("leak sk-secret") is .Blocked { .. }
+
+    let reg = tools()
+    let .Ok(()) = try liate.tools.authorize(reg, ["coder.*"], "coder.write_file", .Native) else { assert false }
+
+    let env = environment()
+    assert env.can_connect("api.cloudflare.com")
+    assert env.can_write("./target/coder_sandbox/demo.blood")
+    assert !env.can_write("./src/agent/agent.blood")
+}

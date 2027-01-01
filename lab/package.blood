@@ -1,0 +1,7 @@
+Package {
+    name: "lab"
+    caps: []
+    deps: [
+        Dep { name: "liate" }
+    ]
+}

@@ -1,0 +1,156 @@
+/// `liate.environment`: Structured log levels, spans, percentile stats & OTLP JSON export
+/// (pure Blood port of `liate.cpp` `logs.cpp` & `tracer.cpp`).
+namespace liate.environment
+
+/// Structured log severity level.
+@derive(Copy, Eq, Show)
+pub enum LogLevel {
+    Debug
+    Info
+    Warn
+    Error
+}
+
+/// One structured log entry emitted by an agent run.
+@derive(Eq, Show)
+pub struct AgentLogEntry {
+    pub level: LogLevel = .Info
+    pub agent_name: str
+    pub event: str
+    pub message: str = ""
+    pub run_id: str = ""
+    pub trace_id: str = ""
+    pub duration_ms: f64 = 0.0
+}
+
+/// OpenTelemetry-compatible span kind.
+@derive(Copy, Eq, Show)
+pub enum SpanKind {
+    Agent
+    Llm
+    Tool
+    Eval
+    Internal
+}
+
+/// One completed execution span.
+pub struct SpanRecord {
+    pub trace_id: str
+    pub span_id: str
+    pub parent_span_id: str = ""
+    pub name: str
+    pub kind: SpanKind = .Internal
+    pub duration_ms: f64 = 0.0
+    pub status: str = "ok"
+    pub error_message: str = ""
+}
+
+/// Aggregated latency percentile stats (`min`, `avg`, `p50`, `p95`, `p99`, `max`).
+pub struct SpanAggregateStats {
+    pub name: str
+    pub count: u64 = 0
+    pub error_count: u64 = 0
+    pub min_ms: f64 = 0.0
+    pub avg_ms: f64 = 0.0
+    pub p50_ms: f64 = 0.0
+    pub p95_ms: f64 = 0.0
+    pub p99_ms: f64 = 0.0
+    pub max_ms: f64 = 0.0
+}
+
+/// Pure in-memory span recorder for headless telemetry and OTLP JSON export.
+pub struct Tracer {
+    pub service_name: str = "liate-blood"
+    pub spans: Vec<SpanRecord> = []
+}
+
+/// Creates a new tracer scoped to `service_name`.
+pub fn Tracer.new(move service_name: str) -> Tracer {
+    Tracer { service_name }
+}
+
+/// Records one completed span.
+pub fn Tracer.record(mut t: Tracer, move span: SpanRecord) {
+    t.spans.push(move span)
+}
+
+priv fn sort_f64_asc(move vals: Vec<f64>) -> Vec<f64> {
+    let n = vals.len()
+    for i in 0u64..n {
+        let best = i
+        for j in (i + 1)..n {
+            if vals[j] < vals[best] { best = j }
+        }
+        if best != i {
+            let tmp = vals[i]
+            vals[i] = vals[best]
+            vals[best] = tmp
+        }
+    }
+    vals
+}
+
+priv fn percentile_at(sorted: [f64], num: u64, den: u64) -> f64 {
+    if sorted.len() == 0 { return 0.0 }
+    let idx = ((sorted.len() - 1) * num) / den
+    sorted[idx]
+}
+
+/// Computes latency percentile aggregates for all recorded spans matching `span_name`.
+pub fn Tracer.stats_for(t: Tracer, span_name: str) -> Option<SpanAggregateStats> {
+    let durations: Vec<f64> = []
+    let errors: u64 = 0
+    let sum: f64 = 0.0
+    for s in t.spans {
+        if s.name == span_name {
+            durations.push(s.duration_ms)
+            sum += s.duration_ms
+            if s.status != "ok" { errors += 1 }
+        }
+    }
+    if durations.is_empty() { return .None }
+    let sorted = sort_f64_asc(move durations)
+    let count = sorted.len()
+    .Some(SpanAggregateStats {
+        name: span_name.clone(),
+        count,
+        error_count: errors,
+        min_ms: sorted[0],
+        avg_ms: sum / count.to_f64(),
+        p50_ms: percentile_at(sorted.view_of(), 50, 100),
+        p95_ms: percentile_at(sorted.view_of(), 95, 100),
+        p99_ms: percentile_at(sorted.view_of(), 99, 100),
+        max_ms: sorted[count - 1],
+    })
+}
+
+priv fn span_kind_name(k: SpanKind) -> str {
+    match k {
+        .Agent => "agent"
+        .Llm => "llm"
+        .Tool => "tool"
+        .Eval => "eval"
+        .Internal => "internal"
+    }
+}
+
+/// Exports recorded spans as compact OTLP-style JSON.
+pub fn Tracer.export_otlp_json(t: Tracer) -> str {
+    let out = "{\"resourceSpans\":[{\"resource\":{\"attributes\":{\"service.name\":${std.json.encode<str>(t.service_name)}}},\"scopeSpans\":[{\"spans\":["
+    for i in 0u64..t.spans.len() {
+        if i > 0 { out = "$out," }
+        let s = t.spans[i]
+        let parent_part = if !s.parent_span_id.is_empty() {
+            ",\"parentSpanId\":${std.json.encode<str>(s.parent_span_id)}"
+        } else {
+            ""
+        }
+        let err_part = if !s.error_message.is_empty() {
+            ",\"errorMessage\":${std.json.encode<str>(s.error_message)}"
+        } else {
+            ""
+        }
+        out = "$out{\"traceId\":${std.json.encode<str>(s.trace_id)},\"spanId\":${std.json.encode<str>(s.span_id)}$parent_part,\"name\":${std.json.encode<str>(s.name)},\"kind\":${std.json.encode<str>(span_kind_name(s.kind))},\"durationMs\":${s.duration_ms},\"status\":${std.json.encode<str>(s.status)}$err_part}"
+    }
+    "$out]}]}]}"
+}
