@@ -1,0 +1,10 @@
+/// `liate_wasm`: freestanding zero-import `wasm32-unknown-unknown` core for Cloudflare Workers.
+Package {
+    name: "liate_wasm"
+    src: "."
+    entry: "liate.wasm.root"
+    deps: [Dep { name: "liate", caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["liate_*"] }
+}

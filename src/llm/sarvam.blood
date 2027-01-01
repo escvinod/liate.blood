@@ -1,0 +1,225 @@
+/// `liate.llm`: Sarvam AI v2 helpers (dynamic model discovery via `/v2/models`).
+namespace liate.llm
+
+/// Official Sarvam AI v2 base URL (use v2, not deprecated v1).
+pub const SARVAM_V2_BASE_URL: str = "https://api.sarvam.ai/v2"
+/// Official Sarvam AI v2 chat completions endpoint.
+pub const SARVAM_V2_CHAT_URL: str = "https://api.sarvam.ai/v2/chat/completions"
+/// Official Sarvam AI v2 live model discovery endpoint (no hardcoded models).
+pub const SARVAM_V2_MODELS_URL: str = "https://api.sarvam.ai/v2/models"
+/// Sentinel instructing the runtime to fetch and pick a live model from `{base_url}/models`.
+pub const MODEL_AUTO: str = "auto"
+/// Default environment variable holding the Sarvam API key (never embed literal secrets).
+pub const SARVAM_API_KEY_ENV: str = "SARVAM_API_KEY"
+
+/// Builds a `ModelSpec` configured for Sarvam AI's v2 endpoint (pass `MODEL_AUTO` or a live model id).
+pub fn ModelSpec.sarvam(alias: str, model: str) -> ModelSpec {
+    ModelSpec {
+        alias: alias.clone(),
+        provider: .Sarvam,
+        model: model.clone(),
+        api_key_env: SARVAM_API_KEY_ENV,
+        base_url: SARVAM_V2_BASE_URL,
+    }
+}
+
+/// One chat message in a Sarvam AI v2 request.
+@derive(std.Json, Eq, Show)
+pub struct ChatMessage {
+    pub role: str
+    pub content: str
+}
+
+/// OpenAI-compatible Sarvam AI v2 chat completions request payload.
+@derive(std.Json, Eq, Show)
+pub struct ChatRequest {
+    pub model: str
+    pub messages: Vec<ChatMessage>
+    pub temperature: f64 = 0.2
+}
+
+/// Encodes a Sarvam v2 chat completions request body as compact JSON.
+pub fn ChatRequest.to_json(req: ChatRequest) -> str {
+    std.json.encode<ChatRequest>(req)
+}
+
+/// One tool call returned by an OpenAI-compatible assistant turn.
+@derive(Eq, Show)
+pub struct ResponseToolCall {
+    pub id: str
+    pub name: str
+    pub args_json: str
+}
+
+/// Extracted assistant reply, optional tool calls, and token usage counts.
+pub struct ChatReply {
+    pub content: str
+    pub tool_calls: Vec<ResponseToolCall> = []
+    pub prompt_tokens: u64 = 0
+    pub completion_tokens: u64 = 0
+    pub total_tokens: u64 = 0
+}
+
+priv fn json_u64_safe(obj: std.json.Value, key: str) -> u64 {
+    let .Some(v) = obj.get_view(key) else { return 0 }
+    if v.is_number() {
+        let n = v.as_i64() ?? 0
+        if n > 0 { return n.to_u64() }
+    }
+    0
+}
+
+priv fn parse_openai_tool_calls(msg: std.json.Value) -> Vec<ResponseToolCall> {
+    let out: Vec<ResponseToolCall> = []
+    let .Some(tcs) = msg.get_view("tool_calls") else { return out }
+    if !tcs.is_array() { return out }
+    for i in 0u64..tcs.len() {
+        let .Some(tc) = tcs.at_view(i) else { continue }
+        if !tc.is_object() { continue }
+        let id = match tc.get_view("id") {
+            .Some(v) => v.as_str() ?? "call_$i"
+            .None => "call_$i"
+        }
+        let .Some(fn_obj) = tc.get_view("function") else { continue }
+        let name = match fn_obj.get_view("name") {
+            .Some(v) => (v.as_str() ?? "").trim()
+            .None => ""
+        }
+        if name.is_empty() { continue }
+        let args_json = match fn_obj.get_view("arguments") {
+            .Some(av) => if av.is_str() {
+                let s = (av.as_str() ?? "").trim()
+                if s.is_empty() { "{}" } else { s }
+            } else if av.is_object() || av.is_array() {
+                av.encode()
+            } else {
+                "{}"
+            }
+            .None => "{}"
+        }
+        out.push(ResponseToolCall { id, name, args_json })
+    }
+    out
+}
+
+/// Parses a chat completion JSON reply from OpenAI-compatible, Sarvam v2,
+/// Cloudflare Workers AI (`result.response`), or Anthropic (`content[].text`) endpoints.
+pub fn parse_chat_reply(body: str) -> ChatReply fails { Error } {
+    let val = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => fail Error {
+            kind: .InvalidConfig,
+            message: "invalid LLM response JSON",
+        }
+    }
+    if !val.is_object() {
+        fail Error {
+            kind: .InvalidConfig,
+            message: "LLM response must be a JSON object",
+        }
+    }
+
+    let prompt_tokens: u64 = 0
+    let completion_tokens: u64 = 0
+    let total_tokens: u64 = 0
+    if val.get_view("usage") is .Some(u) {
+        if u.is_object() {
+            prompt_tokens = json_u64_safe(u, "prompt_tokens")
+            if prompt_tokens == 0 { prompt_tokens = json_u64_safe(u, "input_tokens") }
+            completion_tokens = json_u64_safe(u, "completion_tokens")
+            if completion_tokens == 0 { completion_tokens = json_u64_safe(u, "output_tokens") }
+            total_tokens = json_u64_safe(u, "total_tokens")
+            if total_tokens == 0 { total_tokens = prompt_tokens + completion_tokens }
+        }
+    }
+
+    // 1. OpenAI-compatible / Sarvam v2 / Cloudflare v1: `choices[0].message.{content,tool_calls}`
+    if val.get_view("choices") is .Some(choices) {
+        if choices.is_array() && choices.len() > 0 {
+            if choices.at_view(0) is .Some(c0) {
+                if c0.get_view("message") is .Some(msg) {
+                    let tool_calls = parse_openai_tool_calls(msg.to_owned())
+                    let text_out = ""
+                    if msg.get_view("content") is .Some(cv) {
+                        if cv.is_str() {
+                            text_out = cv.as_str() ?? ""
+                        } else if cv.is_array() {
+                            for i in 0u64..cv.len() {
+                                let .Some(part) = cv.at_view(i) else { continue }
+                                if part.get_view("text") is .Some(tv) {
+                                    if tv.is_str() {
+                                        text_out.push(tv.as_str() ?? "")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !tool_calls.is_empty() {
+                        return ChatReply {
+                            content: text_out,
+                            tool_calls,
+                            prompt_tokens,
+                            completion_tokens,
+                            total_tokens,
+                        }
+                    }
+                    if !text_out.is_empty() {
+                        return ChatReply {
+                            content: text_out,
+                            prompt_tokens,
+                            completion_tokens,
+                            total_tokens,
+                        }
+                    }
+                    // Reasoning-only fallback if provider emitted reasoning_content with null/empty content.
+                    if msg.get_view("reasoning_content") is .Some(rv) {
+                        if rv.is_str() {
+                            let rtxt = rv.as_str() ?? ""
+                            if !rtxt.is_empty() {
+                                return ChatReply { content: rtxt, prompt_tokens, completion_tokens, total_tokens }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Anthropic Messages API: `content[].text`
+    if val.get_view("content") is .Some(content_arr) {
+        if content_arr.is_array() {
+            let combined = ""
+            for i in 0u64..content_arr.len() {
+                let .Some(block) = content_arr.at_view(i) else { continue }
+                if block.get_view("text") is .Some(tv) {
+                    if tv.is_str() {
+                        combined.push(tv.as_str() ?? "")
+                    }
+                }
+            }
+            if !combined.is_empty() {
+                return ChatReply { content: combined, prompt_tokens, completion_tokens, total_tokens }
+            }
+        }
+    }
+
+    // 3. Cloudflare native envelope: `result.response`
+    if val.get_view("result") is .Some(res) {
+        if res.is_object() {
+            if res.get_view("response") is .Some(rv) {
+                if rv.is_str() {
+                    return ChatReply { content: rv.as_str() ?? "", prompt_tokens, completion_tokens, total_tokens }
+                }
+            }
+        }
+    }
+
+    fail Error {
+        kind: .InvalidConfig,
+        message: "LLM response missing assistant text (choices[0].message.content / content[] / result.response)",
+    }
+}
+
+/// Backward-compatible alias delegating to the generic `parse_chat_reply`.
+pub fn parse_sarvam_v2_reply(body: str) -> ChatReply fails { Error } {
+    parse_chat_reply(body)?
+}

@@ -1,0 +1,62 @@
+/// Real `liate` lab agent using the 5-layer LIATE spine,
+/// Sarvam AI v2, and real stdio MCP (`uvx mcp-server-time`).
+namespace lab.time
+
+pub fn llm() -> liate.llm.Spec {
+    liate.llm.Spec.new()
+        .with_budget(6, 20_000)
+        .with_model(liate.llm.ModelSpec.sarvam("primary", liate.llm.MODEL_AUTO))
+}
+
+pub fn integration() -> liate.integration.Integrations {
+    liate.integration.Integrations.new()
+}
+
+pub fn agent() -> liate.agent.Agent {
+    liate.agent.Agent.new("time-agent")
+        .with_version("0.1.0")
+        .with_instructions("You are a helpful time assistant. Always use the time MCP tools to answer time and timezone questions accurately.")
+        .with_guardrails(
+            liate.agent.Guardrails.new()
+                .on_input(.BlockSecrets)
+                .on_input(.MaxChars { limit: 4_000 })
+        )
+        .with_graph(
+            liate.agent.Graph.new("ask_time")
+                .add_node(liate.agent.NodeSpec {
+                    id: "ask_time",
+                    model: "primary",
+                    tools: ["time.*"],
+                    edges: [liate.agent.Edge { label: "done", target: "END" }],
+                    max_visits: 1,
+                })
+        )
+}
+
+pub fn tools() -> liate.tools.Registry {
+    liate.tools.Registry.new()
+        .mcp_stdio("time", "uvx", ["mcp-server-time"])
+}
+
+pub fn environment() -> liate.environment.Environment {
+    liate.environment.Environment.sandbox()
+        .allow_host("api.sarvam.ai")
+}
+
+test "lab time agent passes LIATE verification" {
+    let l = llm()
+    let .Ok(()) = try l.validate() else { assert false }
+
+    let a = agent()
+    let .Ok(()) = try a.validate() else { assert false }
+    assert a.guardrails.check_input("What is the current time in Asia/Kolkata?") is .Allowed { .. }
+    assert a.guardrails.check_input("leak sk-secret") is .Blocked { .. }
+
+    let reg = tools()
+    let .Ok(()) = try liate.tools.authorize(reg, ["time.*"], "time.get_current_time", .Native) else { assert false }
+    let .Err(e) = try liate.tools.authorize(reg, ["time.*"], "time.get_current_time", .CloudflareWorker) else { assert false }
+    assert e.kind is .UnsupportedOnTarget
+
+    let env = environment()
+    assert env.can_connect("api.sarvam.ai")
+}

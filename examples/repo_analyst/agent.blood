@@ -1,0 +1,100 @@
+/// Example Eve-style `liate` agent using the 5-layer LIATE spine:
+/// `llm` -> `integration` -> `agent` -> `tools` -> `environment`.
+namespace repo_analyst
+
+/// Shared state passed across nodes in this agent graph.
+@derive(std.Json, Eq, Show)
+pub struct State {
+    pub task: str
+    pub notes: Vec<str> = []
+    pub verdict: Verdict = .Pending
+}
+
+/// Review decision controlling the bounded retry edge.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Verdict {
+    Pending
+    Pass
+    Retry
+}
+
+pub fn llm() -> liate.llm.Spec {
+    liate.llm.Spec.new()
+        .with_budget(12, 60_000)
+        .with_model(liate.llm.ModelSpec.sarvam("fast", liate.llm.MODEL_AUTO))
+        .with_model(liate.llm.ModelSpec.sarvam("strong", liate.llm.MODEL_AUTO))
+}
+
+pub fn integration() -> liate.integration.Integrations {
+    liate.integration.Integrations.new()
+        .context("repo-instructions", "instructions.md")
+}
+
+pub fn agent() -> liate.agent.Agent {
+    liate.agent.Agent.new("repo-analyst")
+        .with_version("0.1.0")
+        .with_instructions("instructions.md")
+        .with_guardrails(
+            liate.agent.Guardrails.new()
+                .on_input(.BlockSecrets)
+                .on_input(.MaxChars { limit: 20_000 })
+                .on_output(.RedactEmailHint)
+                .approve_tool("files.write", .Human)
+        )
+        .with_graph(
+            liate.agent.Graph.new("plan")
+                .step("plan", "fast", "research")
+                .add_node(liate.agent.NodeSpec {
+                    id: "research",
+                    model: "strong",
+                    tools: ["files.*"],
+                    edges: [liate.agent.Edge { label: "next", target: "review" }],
+                    max_visits: 1,
+                })
+                .add_node(liate.agent.NodeSpec {
+                    id: "review",
+                    model: "fast",
+                    tools: [],
+                    edges: [
+                        liate.agent.Edge { label: "pass", target: "END" },
+                        liate.agent.Edge { label: "retry", target: "research" },
+                    ],
+                    max_visits: 2,
+                })
+        )
+}
+
+pub fn tools() -> liate.tools.Registry {
+    liate.tools.Registry.new()
+        .mcp_stdio("files", "npx", ["-y", "@modelcontextprotocol/server-filesystem", "./"])
+        .add_mcp_http("exa", "https://mcp.exa.ai")
+}
+
+pub fn environment() -> liate.environment.Environment {
+    liate.environment.Environment.sandbox()
+        .allow_read("./")
+        .allow_write("./out")
+        .allow_host("api.sarvam.ai")
+        .allow_host("mcp.exa.ai")
+}
+
+test "repo_analyst passes LIATE verification cleanly" {
+    let l = llm()
+    let .Ok(()) = try l.validate() else { assert false }
+
+    let i = integration()
+    assert i.sources.len() == 1
+
+    let a = agent()
+    let .Ok(()) = try a.validate() else { assert false }
+    assert a.guardrails.check_input("Summarize this repo") is .Allowed { .. }
+    assert a.guardrails.needs_approval("files.write")
+    assert a.graph.to_mermaid().contains("plan --> research")
+
+    let reg = tools()
+    let .Ok(()) = try liate.tools.authorize(reg, ["files.*"], "files.read", .Native) else { assert false }
+
+    let env = environment()
+    assert env.can_read("./src/agent/agent.blood")
+    assert !env.can_write("./src/agent/agent.blood")
+}

@@ -1,0 +1,194 @@
+/// `liate.llm`: Provider Registry & dynamic model-prefix routing (pure Blood port of `liate.cpp` `providers.cpp`).
+namespace liate.llm
+
+/// Auth header scheme used by an LLM provider.
+@derive(Copy, Eq, Show)
+pub enum AuthScheme {
+    Bearer
+    Token
+    Sarvam
+    Anthropic
+    None
+}
+
+/// Metadata describing one built-in or OpenAI-compatible provider.
+@derive(Eq, Show)
+pub struct ProviderInfo {
+    pub id: str
+    pub name: str
+    pub version: str = "v1"
+    pub default_base_url: str
+    pub env_key: str
+    pub auth_scheme: AuthScheme = .Bearer
+    pub supports_tools: bool = true
+    pub supports_streaming: bool = true
+    pub supports_reasoning: bool = false
+}
+
+/// Built-in provider catalog matching `liate.cpp` Layer `L`.
+pub fn builtin_providers() -> Vec<ProviderInfo> {
+    [
+        ProviderInfo {
+            id: "sarvam",
+            name: "Sarvam AI",
+            version: "v2",
+            default_base_url: "https://api.sarvam.ai/v2",
+            env_key: "SARVAM_API_KEY",
+            auth_scheme: .Sarvam,
+            supports_reasoning: true,
+        },
+        ProviderInfo {
+            id: "neon",
+            name: "Neon AI Gateway",
+            default_base_url: r"${NEON_AI_GATEWAY_BASE_URL}/v1",
+            env_key: "NEON_AI_GATEWAY_TOKEN",
+            supports_reasoning: true,
+        },
+        ProviderInfo {
+            id: "cloudflare",
+            name: "Cloudflare Workers AI",
+            default_base_url: r"https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1",
+            env_key: "CLOUDFLARE_API_TOKEN",
+            supports_reasoning: true,
+        },
+        ProviderInfo {
+            id: "vercel",
+            name: "Vercel AI Gateway",
+            default_base_url: "https://ai-gateway.vercel.sh/v1",
+            env_key: "AI_GATEWAY_API_KEY",
+            supports_reasoning: true,
+        },
+        ProviderInfo {
+            id: "openai",
+            name: "OpenAI",
+            default_base_url: "https://api.openai.com/v1",
+            env_key: "OPENAI_API_KEY",
+            supports_reasoning: true,
+        },
+        ProviderInfo {
+            id: "anthropic",
+            name: "Anthropic",
+            default_base_url: "https://api.anthropic.com/v1",
+            env_key: "ANTHROPIC_API_KEY",
+            auth_scheme: .Anthropic,
+            supports_reasoning: true,
+        },
+        ProviderInfo {
+            id: "groq",
+            name: "Groq",
+            default_base_url: "https://api.groq.com/openai/v1",
+            env_key: "GROQ_API_KEY",
+            supports_reasoning: true,
+        },
+        ProviderInfo {
+            id: "openrouter",
+            name: "OpenRouter",
+            default_base_url: "https://openrouter.ai/api/v1",
+            env_key: "OPENROUTER_API_KEY",
+            supports_reasoning: true,
+        },
+        ProviderInfo {
+            id: "deepgram",
+            name: "Deepgram",
+            version: "1.0",
+            default_base_url: "https://api.deepgram.com/v1",
+            env_key: "DEEPGRAM_API_KEY",
+            auth_scheme: .Token,
+        },
+        ProviderInfo {
+            id: "ollama",
+            name: "Ollama (Local)",
+            default_base_url: "http://127.0.0.1:11434/v1",
+            env_key: "",
+            auth_scheme: .None,
+        },
+    ]
+}
+
+/// Looks up a provider by case-insensitive id.
+pub fn find_provider(provider_id: str) -> Option<ProviderInfo> {
+    let target = std.text.ascii_lower_str(provider_id.trim())
+    for p in builtin_providers() {
+        if p.id == target {
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+/// Looks up a built-in provider whose default base URL contains `host` (case-insensitive).
+pub fn find_provider_by_host(host: str) -> Option<ProviderInfo> {
+    let target = std.text.ascii_lower_str(host.trim())
+    if target.is_empty() { return .None }
+    for p in builtin_providers() {
+        let lower_url = std.text.ascii_lower_str(p.default_base_url)
+        if lower_url.contains("://$target/") || lower_url.ends_with("://$target") {
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+/// Builds HTTP auth headers dynamically from a provider's `AuthScheme`.
+pub fn build_auth_headers(provider_info: Option<ProviderInfo>, api_key: str) -> Vec<str> {
+    let scheme: AuthScheme = match provider_info {
+        .Some(p) => p.auth_scheme
+        .None => .Bearer
+    }
+    if scheme is .None || api_key.is_empty() {
+        return []
+    }
+    match scheme {
+        .Bearer => ["Authorization: Bearer $api_key"]
+        .Token => ["Authorization: Token $api_key"]
+        .Sarvam => ["Authorization: Bearer $api_key", "api-subscription-key: $api_key"]
+        .Anthropic => ["x-api-key: $api_key", "anthropic-version: 2023-06-01"]
+        .None => []
+    }
+}
+
+/// Detects a provider id dynamically from an explicit `"provider/model"` spec or platform scope (`@cf/`, `@hf/`).
+/// Never guesses vendors from hardcoded individual AI model names.
+pub fn detect_provider_from_model(model_name: str) -> Option<str> {
+    let clean = std.text.ascii_lower_str(model_name.trim())
+    if clean.is_empty() { return .None }
+    if clean.starts_with("@cf/") || clean.starts_with("@hf/") {
+        return .Some("cloudflare")
+    }
+    let slash = try clean.find("/")
+    if slash is .Ok(idx) {
+        let prefix = clean[0..idx].trim()
+        if !prefix.is_empty() && !prefix.starts_with("@") {
+            return .Some(prefix)
+        }
+    }
+    .None
+}
+
+/// Splits a model spec into `(provider, model_id)` without mangling scoped ids like `@cf/...`.
+pub fn split_provider_model(model_spec: str) -> (str, str) {
+    let trimmed = model_spec.trim()
+    if trimmed.is_empty() { return ("", "") }
+    let lower = std.text.ascii_lower_str(trimmed)
+    if lower.starts_with("@cf/") || lower.starts_with("@hf/") {
+        return ("cloudflare", trimmed)
+    }
+    let slash = try trimmed.find("/")
+    if slash is .Ok(idx) {
+        let prefix = std.text.ascii_lower_str(trimmed[0..idx].trim())
+        let rest = trimmed[(idx + 1)..trimmed.len()].trim()
+        if !prefix.is_empty() && !prefix.starts_with("@") {
+            return (prefix, rest)
+        }
+    }
+    ("", trimmed)
+}
+
+/// Strips trailing slashes from a provider base URL.
+pub fn clean_base_url(raw: str) -> str {
+    let s = raw.trim()
+    while s.ends_with("/") && s.len() > 1 {
+        s = s[0..(s.len() - 1)].clone()
+    }
+    s
+}

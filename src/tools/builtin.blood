@@ -1,0 +1,179 @@
+/// `liate.tools`: Built-in safe tool catalog & pure recursive-descent math evaluator
+/// (zero `eval`, pure Blood port of `liate.cpp` `src/tools/builtin.cpp`).
+namespace liate.tools
+
+/// Pure metadata descriptor for a built-in tool.
+@derive(Eq, Show)
+pub struct BuiltinInfo {
+    pub name: str
+    pub description: str
+    pub parameters_json: str
+}
+
+/// Built-in tools available across all LIATE targets.
+pub fn builtin_catalog() -> Vec<BuiltinInfo> {
+    [
+        BuiltinInfo {
+            name: "math",
+            description: "Safely evaluate arithmetic expressions (+, -, *, /, %, ^, parentheses).",
+            parameters_json: "{\"type\":\"object\",\"properties\":{\"expression\":{\"type\":\"string\"}},\"required\":[\"expression\"]}",
+        },
+        BuiltinInfo {
+            name: "datetime",
+            description: "Return current UTC timestamp and date metadata.",
+            parameters_json: "{\"type\":\"object\",\"properties\":{\"timezone\":{\"type\":\"string\"}}}",
+        },
+        BuiltinInfo {
+            name: "fs",
+            description: "Read/list files confined inside environment.fs allowlists.",
+            parameters_json: "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"op\":{\"type\":\"string\"}},\"required\":[\"path\"]}",
+        },
+    ]
+}
+
+priv struct MathCursor {
+    pub tokens: Vec<str>
+    pub pos: u64 = 0
+}
+
+priv fn is_digit_byte(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn tokenize_math(expr: str) -> Vec<str> fails { Error } {
+    let bytes = std.bytes.of_str(expr)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            i += 1
+            continue
+        }
+        if is_digit_byte(b) || b == 46 {
+            let start = i
+            let dots: u64 = 0
+            while i < bytes.len() && (is_digit_byte(bytes[i]) || bytes[i] == 46) {
+                if bytes[i] == 46 {
+                    dots += 1
+                    if dots > 1 {
+                        fail Error { kind: .DeniedByGrant, message: "invalid number with multiple decimal points" }
+                    }
+                }
+                i += 1
+            }
+            if i == start + 1 && bytes[start] == 46 {
+                fail Error { kind: .DeniedByGrant, message: "lone '.' is not a valid number" }
+            }
+            out.push(expr[start..i].clone())
+            continue
+        }
+        if b == 43 || b == 45 || b == 42 || b == 47 || b == 37 || b == 94 || b == 40 || b == 41 {
+            out.push(expr[i..(i + 1)].clone())
+            i += 1
+            continue
+        }
+        fail Error { kind: .DeniedByGrant, message: "unexpected character in math expression" }
+    }
+    out
+}
+
+priv fn parse_number_f64(tok: str) -> f64 fails { Error } {
+    let res = std.num.parse_f64(tok) catch {
+        std.Malformed { .. } => fail Error { kind: .DeniedByGrant, message: "invalid number '$tok'" }
+    }
+    res
+}
+
+priv fn parse_factor(mut c: MathCursor) -> f64 fails { Error } {
+    if c.pos >= c.tokens.len() {
+        fail Error { kind: .DeniedByGrant, message: "unexpected end of math expression" }
+    }
+    let t = c.tokens[c.pos].clone()
+    if t == "-" {
+        c.pos += 1
+        return 0.0 - parse_factor(mut c)?
+    }
+    if t == "+" {
+        c.pos += 1
+        return parse_factor(mut c)?
+    }
+    if t == "(" {
+        c.pos += 1
+        let val = parse_expr(mut c)?
+        if c.pos >= c.tokens.len() || c.tokens[c.pos] != ")" {
+            fail Error { kind: .DeniedByGrant, message: "missing closing parenthesis in math expression" }
+        }
+        c.pos += 1
+        return val
+    }
+    c.pos += 1
+    parse_number_f64(t)?
+}
+
+priv fn pow_f64(base: f64, exp: f64) -> f64 {
+    std.f64.pow(base, exp)
+}
+
+priv fn parse_power(mut c: MathCursor) -> f64 fails { Error } {
+    let base = parse_factor(mut c)?
+    if c.pos < c.tokens.len() && c.tokens[c.pos] == "^" {
+        c.pos += 1
+        let exp = parse_power(mut c)?
+        return pow_f64(base, exp)
+    }
+    base
+}
+
+priv fn parse_term(mut c: MathCursor) -> f64 fails { Error } {
+    let acc = parse_power(mut c)?
+    while c.pos < c.tokens.len() {
+        let op = c.tokens[c.pos].clone()
+        if op != "*" && op != "/" && op != "%" { break }
+        c.pos += 1
+        let right = parse_power(mut c)?
+        if op == "*" {
+            acc = acc * right
+        } else if op == "/" {
+            if right == 0.0 {
+                fail Error { kind: .DeniedByGrant, message: "division by zero in math expression" }
+            }
+            acc = acc / right
+        } else {
+            if right == 0.0 {
+                fail Error { kind: .DeniedByGrant, message: "modulo by zero in math expression" }
+            }
+            acc = acc % right
+        }
+    }
+    acc
+}
+
+priv fn parse_expr(mut c: MathCursor) -> f64 fails { Error } {
+    let acc = parse_term(mut c)?
+    while c.pos < c.tokens.len() {
+        let op = c.tokens[c.pos].clone()
+        if op != "+" && op != "-" { break }
+        c.pos += 1
+        let right = parse_term(mut c)?
+        acc = if op == "+" { acc + right } else { acc - right }
+    }
+    acc
+}
+
+/// Safely evaluates an arithmetic expression with zero `eval` or shell invocation.
+pub fn eval_math(expression: str) -> f64 fails { Error } {
+    let tokens = tokenize_math(expression)?
+    if tokens.is_empty() {
+        fail Error { kind: .DeniedByGrant, message: "empty math expression" }
+    }
+    let cursor = MathCursor { tokens }
+    let val = parse_expr(mut cursor)?
+    if cursor.pos != cursor.tokens.len() {
+        fail Error { kind: .DeniedByGrant, message: "unexpected trailing token in math expression" }
+    }
+    if !std.f64.is_finite(val) {
+        fail Error { kind: .DeniedByGrant, message: "math expression produced a non-finite result" }
+    }
+    val
+}

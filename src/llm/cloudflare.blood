@@ -1,0 +1,22 @@
+/// `liate.llm`: Cloudflare Workers AI helpers (free-tier dynamic model discovery via `/ai/models/search`).
+namespace liate.llm
+
+/// Official Cloudflare API host (add via `Environment.allow_host(CLOUDFLARE_API_HOST)`).
+pub const CLOUDFLARE_API_HOST: str = "api.cloudflare.com"
+/// Environment variable holding the Cloudflare account id (never embed literal ids/secrets).
+pub const CLOUDFLARE_ACCOUNT_ID_ENV: str = "CLOUDFLARE_ACCOUNT_ID"
+/// Environment variable holding the Cloudflare API token (never embed literal secrets).
+pub const CLOUDFLARE_API_TOKEN_ENV: str = "CLOUDFLARE_API_TOKEN"
+/// OpenAI-compatible Workers AI v1 base URL template (expanded in memory at runtime).
+pub const CLOUDFLARE_V1_BASE_TEMPLATE: str = r"https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1"
+
+/// Builds a `ModelSpec` configured for Cloudflare Workers AI v1 (pass `MODEL_AUTO` or a live `@cf/...` model id).
+pub fn ModelSpec.cloudflare(alias: str, model: str) -> ModelSpec {
+    ModelSpec {
+        alias: alias.clone(),
+        provider: .WorkersAi,
+        model: model.clone(),
+        api_key_env: CLOUDFLARE_API_TOKEN_ENV,
+        base_url: CLOUDFLARE_V1_BASE_TEMPLATE,
+    }
+}

@@ -1,0 +1,78 @@
+/// `liate.integration`: memory, context, and knowledge bindings (the `I` in LIATE).
+namespace liate.integration
+
+/// Category describing a memory, context, or knowledge source wired into an agent.
+@derive(Copy, Eq, Show)
+pub enum SourceKind {
+    Memory
+    Knowledge
+    Context
+}
+
+/// Declaration of one memory, context, or knowledge integration.
+@derive(Eq, Show)
+pub struct SourceSpec {
+    pub name: str
+    pub kind: SourceKind
+    pub uri: str = ""
+}
+
+/// Structured item retrieved from memory or knowledge before/during reasoning.
+@derive(Eq, Show)
+pub struct ContextItem {
+    pub source: str
+    pub content: str
+}
+
+/// Pure capability for reading/writing agent conversation or long-term memory.
+pub service MemoryStore {
+    fn load(key: str) -> Option<str>
+    fn save(key: str, value: str)
+}
+
+/// Pure capability for retrieving grounded knowledge snippets (RAG, docs, DBs).
+pub service KnowledgeSource {
+    fn retrieve(query: str) -> Vec<ContextItem>
+}
+
+/// No-op memory layer for stateless runs and deterministic unit tests.
+pub layer MemoryStore.Null: MemoryStore {
+    fn load(_key: str) -> Option<str> { .None }
+    fn save(_key: str, _value: str) {}
+}
+
+/// No-op knowledge layer returning no external snippets.
+pub layer KnowledgeSource.Null: KnowledgeSource {
+    fn retrieve(_query: str) -> Vec<ContextItem> { [] }
+}
+
+/// Declarative collection of memory, context, and knowledge sources (`pub fn integration()`).
+pub struct Integrations {
+    pub sources: Vec<SourceSpec> = []
+}
+
+/// Creates an empty integration stack.
+pub fn Integrations.new() -> Integrations {
+    Integrations {}
+}
+
+/// Registers a memory source (e.g. session history, SQLite, D1, KV).
+pub fn Integrations.memory(move s: Integrations, move name: str, move uri: str) -> Integrations {
+    let sources = s.sources
+    sources.push(SourceSpec { name, kind: .Memory, uri })
+    Integrations { sources }
+}
+
+/// Registers a knowledge source (e.g. docs, vector index, search endpoint).
+pub fn Integrations.knowledge(move s: Integrations, move name: str, move uri: str) -> Integrations {
+    let sources = s.sources
+    sources.push(SourceSpec { name, kind: .Knowledge, uri })
+    Integrations { sources }
+}
+
+/// Registers a static or dynamic context source (e.g. workspace file or prompt pack).
+pub fn Integrations.context(move s: Integrations, move name: str, move uri: str) -> Integrations {
+    let sources = s.sources
+    sources.push(SourceSpec { name, kind: .Context, uri })
+    Integrations { sources }
+}

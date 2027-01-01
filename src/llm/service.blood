@@ -1,0 +1,38 @@
+/// `liate.llm`: pure `Llm` capability service and deterministic test layers (`caps: []`).
+namespace liate.llm
+
+/// Action returned by one model turn in a ReAct loop.
+@derive(Eq, Show)
+pub enum Action {
+    Finish { text: str }
+    CallTool { tool: str, args_json: str }
+}
+
+/// One model turn response carrying the chosen action and token count.
+@derive(Eq, Show)
+pub struct Step {
+    pub action: Action
+    pub tokens: u64 = 0
+}
+
+/// Pure capability for invoking an LLM provider (or a mock/replay layer in tests).
+pub service Llm {
+    fn complete(model: str, prompt: str) -> Step fails { Error }
+}
+
+/// Deterministic test layer returning a final answer with zero external calls.
+pub layer Llm.Echo: Llm {
+    fn complete(model: str, prompt: str) -> Step {
+        Step { action: .Finish { text: "[$model] $prompt" }, tokens: 12 }
+    }
+}
+
+/// Test layer simulating a stuck model repeating one tool call (exercises loop guard).
+pub layer Llm.Looping: Llm {
+    fn complete(_model: str, _prompt: str) -> Step {
+        Step {
+            action: .CallTool { tool: "time.get_current_time", args_json: r#"{"tz":"UTC"}"# },
+            tokens: 10,
+        }
+    }
+}

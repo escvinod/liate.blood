@@ -1,0 +1,304 @@
+/// `liate.aum`: SemVer parsing, comparison, and range matching (pure Blood port of `liate.cpp` AUM).
+namespace liate.aum
+
+/// Current Liate AUM runtime version string.
+pub const LIATE_VERSION: str = "0.6.1"
+
+/// Current Liate AUM specification version string.
+pub const AUM_SPEC_VERSION: str = "1.0"
+
+/// Error returned when AUM validation, DAG sorting, or SemVer parsing fails.
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}
+
+/// Parsed SemVer components (`vMAJOR.MINOR.PATCH[-prerelease][+build]`).
+@derive(Eq, Show)
+pub struct SemVerParts {
+    pub major: u64 = 0
+    pub minor: u64 = 0
+    pub patch: u64 = 0
+    pub prerelease: Vec<str> = []
+    pub build: str = ""
+    pub raw: str = ""
+}
+
+/// Pure ASCII lowercasing helper (safe for keys, presets, and header prefixes).
+pub fn ascii_lower(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let out: Vec<u8> = []
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        if b >= 65 && b <= 90 {
+            out.push(b + 32)
+        } else {
+            out.push(b)
+        }
+    }
+    std.text.from_utf8_slice(out) catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn is_ascii_alnum_or_dash(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45
+}
+
+priv fn is_numeric_ident(s: str) -> bool {
+    if s.is_empty() { return false }
+    let bytes = std.bytes.of_str(s)
+    if bytes.len() > 1 && bytes[0] == 48 {
+        return false
+    }
+    for i in 0u64..bytes.len() {
+        if !is_ascii_digit(bytes[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn parse_u64_strict(s: str) -> Option<u64> {
+    if s.is_empty() { return .None }
+    let bytes = std.bytes.of_str(s)
+    let acc: u64 = 0
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        if !is_ascii_digit(b) { return .None }
+        let d = (b - 48).to_u64()
+        let mul = acc.checked_mul(10u64) catch { std.Overflow { .. } => return .None }
+        let next = mul.checked_add(d) catch { std.Overflow { .. } => return .None }
+        acc = next
+    }
+    .Some(acc)
+}
+
+priv fn split_dot(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let bytes = std.bytes.of_str(s)
+    for i in 0u64..bytes.len() {
+        if bytes[i] == 46 {
+            out.push(s[start..i].clone())
+            start = i + 1
+        }
+    }
+    out.push(s[start..bytes.len()].clone())
+    out
+}
+
+/// Parses a strict SemVer string (with optional leading `v`, prerelease, and build metadata).
+pub fn parse_semver(version: str) -> Option<SemVerParts> {
+    let trimmed = version.trim()
+    if trimmed.is_empty() { return .None }
+    let raw = if trimmed.starts_with("v") {
+        trimmed[1..trimmed.len()].clone()
+    } else {
+        trimmed.clone()
+    }
+    if raw.is_empty() { return .None }
+
+    let without_build = raw.clone()
+    let build = ""
+    let plus_res = try raw.find("+")
+    if plus_res is .Ok(plus_idx) {
+        let b = raw[(plus_idx + 1)..raw.len()].clone()
+        if b.is_empty() { return .None }
+        build = b
+        without_build = raw[0..plus_idx].clone()
+    }
+
+    let core = without_build.clone()
+    let prerelease: Vec<str> = []
+    let dash_res = try without_build.find("-")
+    if dash_res is .Ok(dash_idx) {
+        let pre = without_build[(dash_idx + 1)..without_build.len()].clone()
+        if pre.is_empty() { return .None }
+        let parts = split_dot(pre)
+        for p in parts {
+            if p.is_empty() { return .None }
+            let pbytes = std.bytes.of_str(p)
+            let all_digits = true
+            for i in 0u64..pbytes.len() {
+                let b = pbytes[i]
+                if !is_ascii_alnum_or_dash(b) { return .None }
+                if !is_ascii_digit(b) { all_digits = false }
+            }
+            if all_digits && !is_numeric_ident(p) { return .None }
+            prerelease.push(p.clone())
+        }
+        core = without_build[0..dash_idx].clone()
+    }
+
+    let nums = split_dot(core)
+    if nums.len() != 3 { return .None }
+    if !is_numeric_ident(nums[0]) || !is_numeric_ident(nums[1]) || !is_numeric_ident(nums[2]) {
+        return .None
+    }
+    let .Some(major) = parse_u64_strict(nums[0]) else { return .None }
+    let .Some(minor) = parse_u64_strict(nums[1]) else { return .None }
+    let .Some(patch) = parse_u64_strict(nums[2]) else { return .None }
+    .Some(SemVerParts { major, minor, patch, prerelease, build, raw })
+}
+
+/// Compares two SemVer strings returning `-1`, `0`, or `1`.
+pub fn compare_semver(a: str, b: str) -> i64 fails { Error } {
+    let .Some(pa) = parse_semver(a) else {
+        fail Error { message: "[Liate Version Error]: Invalid SemVer string '$a'." }
+    }
+    let .Some(pb) = parse_semver(b) else {
+        fail Error { message: "[Liate Version Error]: Invalid SemVer string '$b'." }
+    }
+    if pa.major != pb.major { return if pa.major < pb.major { -1 } else { 1 } }
+    if pa.minor != pb.minor { return if pa.minor < pb.minor { -1 } else { 1 } }
+    if pa.patch != pb.patch { return if pa.patch < pb.patch { -1 } else { 1 } }
+
+    if pa.prerelease.is_empty() && pb.prerelease.is_empty() { return 0 }
+    if pa.prerelease.is_empty() { return 1 }
+    if pb.prerelease.is_empty() { return -1 }
+
+    let alen = pa.prerelease.len()
+    let blen = pb.prerelease.len()
+    let count = if alen > blen { alen } else { blen }
+    for i in 0u64..count {
+        if i >= alen { return -1 }
+        if i >= blen { return 1 }
+        let ai = pa.prerelease[i]
+        let bi = pb.prerelease[i]
+        if ai == bi { continue }
+        let an = is_numeric_ident(ai)
+        let bn = is_numeric_ident(bi)
+        if an && bn {
+            let av = parse_u64_strict(ai) ?? 0u64
+            let bv = parse_u64_strict(bi) ?? 0u64
+            return if av < bv { -1 } else { 1 }
+        }
+        if an && !bn { return -1 }
+        if !an && bn { return 1 }
+        return if ai < bi { -1 } else { 1 }
+    }
+    0
+}
+
+priv fn split_range_clauses(range: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let bytes = std.bytes.of_str(range)
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        let is_sep = b == 32 || b == 9 || b == 10 || b == 13 || b == 44
+        if is_sep {
+            if !cur.is_empty() {
+                out.push(cur)
+                cur = ""
+            }
+        } else {
+            cur = "$cur${range[i..(i + 1)]}"
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur)
+    }
+    out
+}
+
+/// Evaluates whether `current` satisfies all clauses in `range` (`>=`, `<=`, `>`, `<`, `=`, `^`, `~`).
+pub fn satisfies_version_range(current: str, range: str) -> bool fails { Error } {
+    let trimmed = range.trim()
+    if trimmed.is_empty() {
+        fail Error { message: "[Liate Version Error]: Version range cannot be empty." }
+    }
+    let clauses = split_range_clauses(trimmed)
+    if clauses.is_empty() {
+        fail Error { message: "[Liate Version Error]: Version range cannot be empty." }
+    }
+    for clause in clauses {
+        let op = "="
+        let rest = clause.clone()
+        if clause.starts_with(">=") {
+            op = ">="
+            rest = clause[2..clause.len()].clone()
+        } else if clause.starts_with("<=") {
+            op = "<="
+            rest = clause[2..clause.len()].clone()
+        } else if clause.starts_with(">") {
+            op = ">"
+            rest = clause[1..clause.len()].clone()
+        } else if clause.starts_with("<") {
+            op = "<"
+            rest = clause[1..clause.len()].clone()
+        } else if clause.starts_with("=") {
+            op = "="
+            rest = clause[1..clause.len()].clone()
+        } else if clause.starts_with("^") {
+            op = "^"
+            rest = clause[1..clause.len()].clone()
+        } else if clause.starts_with("~") {
+            op = "~"
+            rest = clause[1..clause.len()].clone()
+        }
+        let .Some(pt) = parse_semver(rest) else {
+            fail Error { message: "[Liate Version Error]: Invalid SemVer in range clause '$clause'." }
+        }
+        let cmp = compare_semver(current, pt.raw)?
+        let ok = if op == "=" {
+            cmp == 0
+        } else if op == ">=" {
+            cmp >= 0
+        } else if op == ">" {
+            cmp > 0
+        } else if op == "<=" {
+            cmp <= 0
+        } else if op == "<" {
+            cmp < 0
+        } else if op == "~" {
+            let upper = "${pt.major}.${pt.minor + 1}.0"
+            let uc = compare_semver(current, upper)?
+            cmp >= 0 && uc < 0
+        } else {
+            let upper = if pt.major > 0 {
+                "${pt.major + 1}.0.0"
+            } else if pt.minor > 0 {
+                "0.${pt.minor + 1}.0"
+            } else {
+                "0.0.${pt.patch + 1}"
+            }
+            let uc = compare_semver(current, upper)?
+            cmp >= 0 && uc < 0
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+/// Ensures the running `LIATE_VERSION` satisfies `requirement` declared by `subject`.
+pub fn assert_min_version(requirement: str, subject: str) fails { Error } {
+    let trimmed = requirement.trim()
+    if trimmed.is_empty() {
+        fail Error { message: "[Liate Version Error]: Empty version requirement declared for $subject." }
+    }
+    let has_op = trimmed.starts_with(">=")
+        || trimmed.starts_with("<=")
+        || trimmed.starts_with(">")
+        || trimmed.starts_with("<")
+        || trimmed.starts_with("=")
+        || trimmed.starts_with("^")
+        || trimmed.starts_with("~")
+        || trimmed.contains(" ")
+        || trimmed.contains(",")
+    let ok = if has_op {
+        satisfies_version_range(LIATE_VERSION, trimmed)?
+    } else {
+        let c = compare_semver(LIATE_VERSION, trimmed)?
+        c >= 0
+    }
+    if !ok {
+        let req_str = if has_op { trimmed } else { ">=$trimmed" }
+        fail Error {
+            message: "[Liate Version Error]: $subject requires @openliate/liate $req_str, but runtime is v$LIATE_VERSION.",
+        }
+    }
+}

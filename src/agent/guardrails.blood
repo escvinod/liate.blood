@@ -1,0 +1,148 @@
+/// `liate.agent`: input/output policy enforcement and single-use linear approval tokens.
+namespace liate.agent
+
+/// Direction where a guardrail rule applies.
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    Input
+    Output
+}
+
+/// Individual policy check enforced outside the LLM prompt.
+@derive(Copy, Eq, Show)
+pub enum Rule {
+    BlockSecrets
+    MaxChars { limit: u64 }
+    RedactEmailHint
+}
+
+/// Result of evaluating guardrail checks on text.
+@derive(Eq, Show)
+pub enum Verdict {
+    Allowed { text: str }
+    Blocked { reason: str }
+}
+
+/// Approval policy for sensitive tool calls.
+@derive(Copy, Eq, Show)
+pub enum ApprovalMode {
+    Auto
+    Human
+}
+
+/// Rule binding a tool pattern to an approval requirement.
+@derive(Eq, Show)
+pub struct ApprovalRule {
+    pub tool: str
+    pub mode: ApprovalMode
+}
+
+/// Single-use linear token proving human approval for one specific tool call.
+/// Because this struct is `linear`, the compiler forbids duplicating or silently dropping it.
+pub linear struct ApprovalToken {
+    priv tool: str
+    priv run_id: u64
+}
+
+/// Issues a single-use approval token (called by the host after explicit human approval).
+pub fn ApprovalToken.issue(move tool: str, run_id: u64) -> ApprovalToken {
+    ApprovalToken { tool, run_id }
+}
+
+/// Consumes an approval token and verifies it matches the expected tool and run.
+pub fn ApprovalToken.consume(move tok: ApprovalToken, expected_tool: str, expected_run: u64) -> bool {
+    let ApprovalToken { tool, run_id } = tok
+    tool == expected_tool && run_id == expected_run
+}
+
+/// Collection of input/output rules and tool approval requirements.
+pub struct Guardrails {
+    pub input_rules: Vec<Rule> = []
+    pub output_rules: Vec<Rule> = []
+    pub approvals: Vec<ApprovalRule> = []
+}
+
+/// Creates an empty guardrail policy set.
+pub fn Guardrails.new() -> Guardrails {
+    Guardrails {}
+}
+
+/// Appends an input guardrail rule.
+pub fn Guardrails.on_input(move g: Guardrails, move rule: Rule) -> Guardrails {
+    let rules = g.input_rules
+    rules.push(move rule)
+    Guardrails { input_rules: rules, ..g }
+}
+
+/// Appends an output guardrail rule.
+pub fn Guardrails.on_output(move g: Guardrails, move rule: Rule) -> Guardrails {
+    let rules = g.output_rules
+    rules.push(move rule)
+    Guardrails { output_rules: rules, ..g }
+}
+
+/// Declares an approval requirement for a tool name.
+pub fn Guardrails.approve_tool(move g: Guardrails, move tool: str, mode: ApprovalMode) -> Guardrails {
+    let approvals = g.approvals
+    approvals.push(ApprovalRule { tool, mode })
+    Guardrails { approvals, ..g }
+}
+
+/// Returns whether the named tool requires explicit human approval.
+pub fn Guardrails.needs_approval(g: Guardrails, tool: str) -> bool {
+    for rule in g.approvals {
+        if rule.tool == tool && rule.mode is .Human {
+            return true
+        }
+    }
+    false
+}
+
+priv fn contains_secret_marker(text: str) -> bool {
+    text.contains("sk-")
+        || text.contains("sk_")
+        || text.contains("AKIA")
+        || text.contains("AIza")
+        || text.contains("ghp_")
+        || text.contains("cfat_")
+        || text.contains("nt_live_")
+        || text.contains("nsk_live_")
+        || text.contains("vck_")
+        || text.contains("msk-")
+        || text.contains("am_us_inbox_")
+        || text.contains("PRIVATE KEY")
+}
+
+priv fn apply_rules(rules: [Rule], input: str) -> Verdict {
+    let current = input.clone()
+    for rule in rules {
+        match rule {
+            .BlockSecrets => {
+                if contains_secret_marker(current) {
+                    return .Blocked { reason: "secret material detected in payload" }
+                }
+            }
+            .MaxChars { limit } => {
+                if current.len() > limit {
+                    return .Blocked { reason: "payload length ${current.len()} exceeds limit $limit" }
+                }
+            }
+            .RedactEmailHint => {
+                if current.contains("@") {
+                    current = current.replace("@", "[at]")
+                }
+            }
+        }
+    }
+    .Allowed { text: current }
+}
+
+/// Evaluates all input guardrail rules against user/caller input.
+pub fn Guardrails.check_input(g: Guardrails, text: str) -> Verdict {
+    apply_rules(g.input_rules.view_of(), text)
+}
+
+/// Evaluates all output guardrail rules against model output.
+pub fn Guardrails.check_output(g: Guardrails, text: str) -> Verdict {
+    apply_rules(g.output_rules.view_of(), text)
+}

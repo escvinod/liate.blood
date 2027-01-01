@@ -1,0 +1,123 @@
+/// Pure-Blood tests for `liate_cli` (manifest parsing, traversal guards, URL sanitizing,
+/// model catalog parsing, JSON-RPC 2.0 framing, and MCP catalog).
+namespace liate_cli.tests
+
+test "spec parser handles repo_analyst and verifies cleanly" {
+    let sample = """
+    pub fn llm() -> liate.llm.Spec {
+        liate.llm.Spec.new()
+            .with_budget(12, 60_000)
+            .with_model(liate.llm.ModelSpec.cloudflare("primary", liate.llm.MODEL_AUTO))
+    }
+    pub fn agent() -> liate.agent.Agent {
+        liate.agent.Agent.new("demo")
+            .with_version("0.2.0")
+            .with_instructions("Be concise.")
+            .with_guardrails(
+                liate.agent.Guardrails.new()
+                    .on_input(.BlockSecrets)
+                    .on_input(.MaxChars { limit: 4_000 })
+            )
+            .with_graph(
+                liate.agent.Graph.new("start")
+                    .add_node(liate.agent.NodeSpec {
+                        id: "start",
+                        model: "primary",
+                        tools: ["time.*"],
+                        edges: [liate.agent.Edge { label: "done", target: "END" }],
+                        max_visits: 1,
+                    })
+            )
+    }
+    pub fn tools() -> liate.tools.Registry {
+        liate.tools.Registry.new()
+            .mcp_stdio("time", "uvx", ["mcp-server-time"])
+    }
+    pub fn environment() -> liate.environment.Environment {
+        liate.environment.Environment.sandbox()
+            .allow_host(liate.llm.CLOUDFLARE_API_HOST.clone())
+    }
+    """
+    let m = liate_cli.parse_manifest_text(sample, ".")
+    assert m.name == "demo"
+    assert m.version == "0.2.0"
+    assert m.max_steps == 12 && m.max_tokens == 60_000
+    assert m.models.len() == 1
+    assert m.nodes.len() == 1
+    assert m.tools.len() == 1
+    assert m.net_allow.len() == 1 && m.net_allow[0] == "api.cloudflare.com"
+    let issues = liate_cli.verify_manifest(m)
+    assert issues.is_empty()
+}
+
+test "spec guards reject traversal, env files, and unallowed HTTP MCP host" {
+    assert !liate_cli.is_safe_relative_path("../../.env")
+    assert !liate_cli.is_safe_relative_path(".env")
+    assert !liate_cli.is_safe_relative_path(".env.local")
+    assert !liate_cli.is_safe_relative_path("/etc/passwd")
+    assert liate_cli.is_safe_relative_path("instructions.md")
+
+    assert liate_cli.sanitize_endpoint("https://mcp.agentmail.to/mcp?apiKey=secret#frag") == "https://mcp.agentmail.to/mcp"
+    assert liate_cli.extract_host("https://api.sarvam.ai/v2/models") is .Some(h) && h == "api.sarvam.ai"
+
+    let m = liate_cli.Manifest {
+        name: "bad-http",
+        graph_start: "s",
+        models: [liate_cli.ModelConfig {
+            alias: "p",
+            provider: "sarvam",
+            model: "auto",
+            api_key_env: "SARVAM_API_KEY",
+            base_url: "https://api.sarvam.ai/v2",
+        }],
+        nodes: [liate_cli.NodeConfig {
+            id: "s",
+            model: "p",
+            edges: [liate_cli.EdgeConfig { label: "done", target: "END" }],
+            max_visits: 1,
+        }],
+        tools: [liate_cli.ToolConfig {
+            name: "mail",
+            transport: "http",
+            endpoint: "https://evil.example/mcp",
+        }],
+    }
+    let issues = liate_cli.verify_manifest(m)
+    assert !issues.is_empty()
+}
+
+test "model parsers filter paid cloudflare models and deprecated openai models" {
+    let cf_json = "{ \"result\": [ { \"name\": \"@cf/paid/only\", \"properties\": [ { \"property_id\": \"require_workers_paid\", \"value\": \"true\" } ] }, { \"name\": \"@cf/vendor/free-chat\", \"properties\": [ { \"property_id\": \"function_calling\", \"value\": true } ] } ] }"
+    let cf_models = liate_cli.parse_cloudflare_models(cf_json)
+    assert cf_models.len() == 1
+    assert cf_models[0].id == "@cf/vendor/free-chat"
+    assert cf_models[0].supports_tools
+
+    let oai_json = "{ \"data\": [ { \"id\": \"old-1\", \"status\": \"deprecated\" }, { \"id\": \"vid-1\", \"type\": \"video\" }, { \"id\": \"locked-1\", \"enabled\": false }, { \"id\": \"emb-neon\", \"type\": \"model\", \"features\": { \"chat\": false } }, { \"id\": \"good-1\", \"type\": \"model\", \"model_type\": \"language\", \"features\": { \"chat\": true, \"tool_call\": true }, \"reasoning\": { \"can_disable\": true } } ] }"
+    let oai_models = liate_cli.parse_openai_models(oai_json)
+    assert oai_models.len() == 1
+    assert oai_models[0].id == "good-1"
+    assert oai_models[0].can_disable_reasoning
+    let .Ok(picked) = try liate_cli.select_model(oai_models.view_of(), "auto") else { assert false }
+    assert picked.id == "good-1"
+}
+
+test "jsonrpc framing and built-in MCP catalog succeed" {
+    let req = liate_cli.jsonrpc_request(7, "tools/list", "{}")
+    assert req.contains("\"jsonrpc\":\"2.0\"")
+    assert req.contains("\"id\":7")
+    assert req.contains("\"method\":\"tools/list\"")
+
+    let .Ok(_catalog) = try liate_cli.build_mcp_catalog() else { assert false }
+    let a: Vec<str> = ["-y", "mcp-remote"]
+    let ckey = liate_cli.mcp_cache_key("http", "https://mcp.agentmail.to/mcp?apiKey=secret#frag", a.view_of())
+    assert !ckey.contains("secret") && ckey.contains("https://mcp.agentmail.to/mcp")
+    let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\": 2,\"result\":{\"tools\":[]}}\n\n"
+    let unwrapped = liate_cli.unwrap_sse_jsonrpc(sse, 2)
+    assert unwrapped.starts_with("{") && unwrapped.contains("\"tools\":[]")
+    assert liate_cli.is_remote_skill_ref("cloudflare/skills/cloudflare")
+    assert liate_cli.is_remote_skill_ref("skills.sh/owner/repo/my-skill")
+    assert liate_cli.is_remote_skill_ref("https://example.com/SKILL.md")
+    assert !liate_cli.is_remote_skill_ref("./skills.md")
+    assert !liate_cli.is_remote_skill_ref("../escape/skill")
+}

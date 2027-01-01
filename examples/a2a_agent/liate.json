@@ -1,0 +1,12 @@
+{
+  "name": "liate-a2a-demo",
+  "agents": [
+    {
+      "id": "heart",
+      "path": "./agent.json",
+      "triggers": ["http", "mcp", "a2a"]
+    }
+  ],
+  "env": ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
+  "previews": true
+}

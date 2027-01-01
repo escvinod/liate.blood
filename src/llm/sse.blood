@@ -1,0 +1,159 @@
+/// `liate.llm`: Incremental OpenAI-compatible SSE stream & tool-call delta accumulator
+/// (pure Blood port of `liate.cpp` `src/llm/sse_parser.cpp`).
+namespace liate.llm
+
+/// One streamed tool call assembled across SSE delta frames.
+@derive(Eq, Show)
+pub struct StreamToolCall {
+    pub index: u64 = 0
+    pub id: str = ""
+    pub name: str = ""
+    pub args_raw: str = ""
+}
+
+/// Token usage reported by the provider at the end of a stream.
+@derive(Copy, Eq, Show)
+pub struct StreamUsage {
+    pub prompt_tokens: u64 = 0
+    pub completion_tokens: u64 = 0
+    pub total_tokens: u64 = 0
+}
+
+/// Final assembled response produced by `SseAccumulator.finalize()`.
+@derive(Eq, Show)
+pub struct StreamResponse {
+    pub text: str = ""
+    pub reasoning: str = ""
+    pub model: str = ""
+    pub usage: StreamUsage = StreamUsage {}
+    pub tool_calls: Vec<StreamToolCall> = []
+}
+
+/// Incremental SSE line parser merging text deltas, reasoning deltas, usage, and tool-call fragments.
+pub struct SseAccumulator {
+    pub text: str = ""
+    pub reasoning: str = ""
+    pub model: str = ""
+    pub usage: StreamUsage = StreamUsage {}
+    pub tool_calls: Vec<StreamToolCall> = []
+}
+
+/// Creates a fresh SSE accumulator for `requested_model`.
+pub fn SseAccumulator.new(move requested_model: str) -> SseAccumulator {
+    SseAccumulator { model: requested_model }
+}
+
+priv fn json_str(obj: std.json.Value, key: str) -> str {
+    let .Some(v) = obj.get_view(key) else { return "" }
+    match v.as_str() {
+        .Some(s) => s
+        .None => ""
+    }
+}
+
+priv fn json_u64(obj: std.json.Value, key: str) -> u64 {
+    let .Some(v) = obj.get_view(key) else { return 0 }
+    if v.is_number() {
+        let n = v.as_i64() ?? 0
+        if n > 0 { return n.to_u64() }
+    }
+    0
+}
+
+/// Processes a single SSE line (`data: {...}` or `data: [DONE]`).
+pub fn SseAccumulator.process_line(mut acc: SseAccumulator, line: str) {
+    let trimmed = line.trim()
+    if !trimmed.starts_with("data:") { return }
+    let payload = trimmed[5..trimmed.len()].trim()
+    if payload.is_empty() || payload == "[DONE]" { return }
+
+    let parsed = std.json.Value.parse(payload) catch {
+        std.json.Bad { .. } => return
+    }
+    if !parsed.is_object() { return }
+
+    let model = json_str(parsed, "model")
+    if !model.is_empty() { acc.model = model }
+
+    if parsed.get_view("usage") is .Some(u) {
+        let pt = json_u64(u, "prompt_tokens")
+        if pt == 0 { pt = json_u64(u, "promptTokens") }
+        let ct = json_u64(u, "completion_tokens")
+        if ct == 0 { ct = json_u64(u, "completionTokens") }
+        let tt = json_u64(u, "total_tokens")
+        if tt == 0 { tt = json_u64(u, "totalTokens") }
+        if tt == 0 { tt = pt + ct }
+        acc.usage = StreamUsage {
+            prompt_tokens: pt,
+            completion_tokens: ct,
+            total_tokens: tt,
+        }
+    }
+
+    let .Some(choices) = parsed.get_view("choices") else {
+        let resp = json_str(parsed, "response")
+        if !resp.is_empty() { acc.text = "${acc.text}$resp" }
+        return
+    }
+    if !choices.is_array() || choices.len() == 0 { return }
+    let .Some(c0) = choices.at_view(0) else { return }
+    let .Some(delta) = c0.get_view("delta") else { return }
+    if !delta.is_object() { return }
+
+    let r_chunk = json_str(delta, "reasoning_content")
+    if r_chunk.is_empty() { r_chunk = json_str(delta, "reasoning") }
+    if !r_chunk.is_empty() { acc.reasoning = "${acc.reasoning}$r_chunk" }
+
+    let c_chunk = json_str(delta, "content")
+    if !c_chunk.is_empty() { acc.text = "${acc.text}$c_chunk" }
+
+    if delta.get_view("tool_calls") is .Some(tcs) {
+        if tcs.is_array() {
+            for i in 0u64..tcs.len() {
+                let .Some(tc) = tcs.at_view(i) else { continue }
+                let idx = json_u64(tc, "index")
+                let found_pos: Option<u64> = .None
+                for j in 0u64..acc.tool_calls.len() {
+                    if acc.tool_calls[j].index == idx {
+                        found_pos = .Some(j)
+                    }
+                }
+                let pos = match found_pos {
+                    .Some(p) => p
+                    .None => {
+                        let p = acc.tool_calls.len()
+                        acc.tool_calls.push(StreamToolCall { index: idx, id: "call_$idx" })
+                        p
+                    }
+                }
+                let tid = json_str(tc, "id")
+                if !tid.is_empty() { acc.tool_calls[pos].id = tid }
+                if tc.get_view("function") is .Some(fn_obj) {
+                    let fname = json_str(fn_obj, "name")
+                    let fargs = json_str(fn_obj, "arguments")
+                    if !fname.is_empty() {
+                        acc.tool_calls[pos].name = "${acc.tool_calls[pos].name}$fname"
+                    }
+                    if !fargs.is_empty() {
+                        acc.tool_calls[pos].args_raw = "${acc.tool_calls[pos].args_raw}$fargs"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Feeds a full or multi-line SSE payload into the accumulator and returns the assembled response.
+pub fn parse_sse_text(raw_sse: str, move requested_model: str) -> StreamResponse {
+    let acc = SseAccumulator.new(move requested_model)
+    for line in raw_sse.lines() {
+        acc.process_line(line)
+    }
+    StreamResponse {
+        text: if acc.text.is_empty() { acc.reasoning.clone() } else { acc.text },
+        reasoning: acc.reasoning,
+        model: acc.model,
+        usage: acc.usage,
+        tool_calls: acc.tool_calls,
+    }
+}

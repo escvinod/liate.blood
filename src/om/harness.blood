@@ -1,0 +1,225 @@
+/// `liate.om`: Model tag resolution & run-plan preparation (pure Blood port of `liate.cpp` `src/om/harness.cpp`).
+namespace liate.om
+
+/// Normalized, env-resolved execution plan ready for native or edge Wasm execution.
+pub struct PreparedRunPlan {
+    pub module: liate.aum.NormalizedModule
+    pub agent_name: str
+    pub agent_version: str
+    pub model: str = ""
+    pub provider: str = ""
+    pub base_url: str = ""
+    pub api_key_env: str = ""
+    pub temperature: Option<f64> = .None
+    pub allow_hosts: Vec<str> = []
+    pub max_steps: u64 = 10
+    pub resolved_env: Vec<liate.aum.EnvEntry> = []
+    pub secret_values: Vec<str> = []
+}
+
+priv fn is_layer_l_meta_key(k: str) -> bool {
+    k == "sdk"
+        || k == "temperature"
+        || k == "maxTokens"
+        || k == "max_tokens"
+        || k == "endpoint"
+        || k == "baseUrl"
+        || k == "base_url"
+        || k == "modelsUrl"
+        || k == "models_url"
+        || k == "apiKeyEnv"
+        || k == "api_key_env"
+        || k == "apiKey"
+        || k == "api_key"
+        || k == "provider"
+        || k == "stream"
+        || k == "headers"
+}
+
+priv fn first_str_key(obj: std.json.Value, keys: [str]) -> str {
+    if !obj.is_object() { return "" }
+    for k in keys {
+        if obj.get_view(k) is .Some(v) {
+            if v.is_str() {
+                let s = (v.as_str() ?? "").trim()
+                if !s.is_empty() { return s }
+            }
+        }
+    }
+    ""
+}
+
+priv fn extract_allow_hosts(env_json: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parsed = std.json.Value.parse(env_json) catch {
+        std.json.Bad { .. } => return out
+    }
+    if !parsed.is_object() { return out }
+    let keys: Vec<str> = ["allow_hosts", "allowHosts", "net_allow", "netAllow"]
+    for k in keys {
+        if parsed.get_view(k) is .Some(arr) {
+            if arr.is_array() {
+                for i in 0u64..arr.len() {
+                    let .Some(item) = arr.at_view(i) else { continue }
+                    if item.is_str() {
+                        let h = (item.as_str() ?? "").trim()
+                        if !h.is_empty() { out.push(h) }
+                    }
+                }
+            }
+        }
+    }
+    if parsed.get_view("net") is .Some(net_obj) {
+        if net_obj.is_object() {
+            if net_obj.get_view("allow") is .Some(arr) {
+                if arr.is_array() {
+                    for i in 0u64..arr.len() {
+                        let .Some(item) = arr.at_view(i) else { continue }
+                        if item.is_str() {
+                            let h = (item.as_str() ?? "").trim()
+                            if !h.is_empty() { out.push(h) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Resolves a model string from Layer `L` (`"provider/model"`, `{ provider, model }`, or `MultiModelMap`).
+pub fn resolve_model_tag(l_val: std.json.Value, tag: str) -> str fails { liate.aum.Error } {
+    if l_val.is_null() { return "" }
+    if l_val.is_str() { return l_val.as_str() ?? "" }
+    if !l_val.is_object() {
+        fail liate.aum.Error { message: "[Liate OM Error]: Invalid Layer [L] specification." }
+    }
+    if l_val.get_view("model") is .Some(m) {
+        if m.is_str() {
+            let model = m.as_str() ?? ""
+            if l_val.get_view("provider") is .Some(p) {
+                if p.is_str() {
+                    let prov = p.as_str() ?? ""
+                    if !prov.is_empty() && !model.contains("/") {
+                        return "$prov/$model"
+                    }
+                }
+            }
+            return model
+        }
+    }
+
+    // MultiModelMap lookup: requested tag -> "default" -> first non-meta entry.
+    if !tag.is_empty() && !is_layer_l_meta_key(tag) {
+        if l_val.get_view(tag) is .Some(selected) {
+            return resolve_model_tag(selected, "")?
+        }
+    }
+    if l_val.get_view("default") is .Some(def_v) {
+        return resolve_model_tag(def_v, "")?
+    }
+    match l_val {
+        .Object { keys, values } => {
+            for i in 0u64..keys.len() {
+                if !is_layer_l_meta_key(keys[i]) {
+                    return resolve_model_tag(values[i], "")?
+                }
+            }
+        }
+        _ => {}
+    }
+    fail liate.aum.Error { message: "[Liate Error]: MultiModelMap has no model entries in Layer [L]." }
+}
+
+priv fn is_secret_env_entry(key: str, value: str) -> bool {
+    if is_sensitive_key(key) { return true }
+    if value.starts_with("$") { return true }
+    let prefixes: Vec<str> = ["sk_", "sk-", "pk_", "pk-", "am_", "nt_live_", "nsk_live_", "vck_", "msk-", "cfat_", "ghp_", "AKIA", "AIza"]
+    for prefix in prefixes {
+        if value.starts_with(prefix) { return true }
+    }
+    false
+}
+
+/// Validates an AUM JSON spec, resolves `$VAR` environment bindings, selects the model tag,
+/// clamps `maxSteps` to `1..=100`, and collects resolved secret values (>=6 chars) for redaction.
+pub fn prepare_run_plan(
+    raw_spec: std.json.Value,
+    env_vars: [liate.aum.EnvEntry],
+    model_tag: str,
+) -> PreparedRunPlan fails { liate.aum.Error } {
+    let mod_val = liate.aum.parse_module_value(raw_spec)?
+    let resolved_env = liate.aum.resolve_environment(mod_val, env_vars)
+    let l_parsed = std.json.Value.parse(mod_val.llm_json) catch {
+        std.json.Bad { .. } => std.json.Value.Null
+    }
+    let e_parsed = std.json.Value.parse(mod_val.environment_json) catch {
+        std.json.Bad { .. } => std.json.Value.Null
+    }
+    let model = resolve_model_tag(l_parsed, model_tag)?
+    let provider_keys: Vec<str> = ["provider"]
+    let base_url_keys: Vec<str> = ["baseUrl", "base_url", "endpoint"]
+    let key_env_keys: Vec<str> = ["apiKeyEnv", "api_key_env"]
+    let provider = first_str_key(l_parsed, provider_keys)
+    let base_url = first_str_key(l_parsed, base_url_keys)
+    if base_url.is_empty() {
+        base_url = first_str_key(e_parsed, base_url_keys)
+    }
+    let api_key_env = first_str_key(l_parsed, key_env_keys)
+    if api_key_env.is_empty() {
+        api_key_env = first_str_key(e_parsed, key_env_keys)
+    }
+    let temperature: Option<f64> = .None
+    if l_parsed.is_object() {
+        if l_parsed.get_view("temperature") is .Some(tv) {
+            if tv.is_number() {
+                temperature = tv.as_f64()
+            }
+        }
+    }
+    let allow_hosts = extract_allow_hosts(mod_val.environment_json)
+
+    let secret_values: Vec<str> = []
+    for entry in resolved_env {
+        if is_secret_env_entry(entry.key, entry.value) && entry.value.len() >= 6 {
+            secret_values.push(entry.value.clone())
+        }
+    }
+    let agent_name = mod_val.agent_name.clone()
+    let agent_version = mod_val.agent_version.clone()
+    let max_steps = mod_val.max_steps
+    PreparedRunPlan {
+        module: move mod_val,
+        agent_name,
+        agent_version,
+        model,
+        provider,
+        base_url,
+        api_key_env,
+        temperature,
+        allow_hosts,
+        max_steps,
+        resolved_env,
+        secret_values,
+    }
+}
+
+/// Encodes a prepared run plan with **redacted** env values (never leaks raw secrets in output JSON).
+pub fn plan_to_json(plan: PreparedRunPlan) -> str {
+    let renv = "{"
+    for i in 0u64..plan.resolved_env.len() {
+        if i > 0 { renv = "$renv," }
+        let ek = plan.resolved_env[i].key
+        let ev = plan.resolved_env[i].value
+        let k = std.json.encode<str>(ek)
+        let v = if is_secret_env_entry(ek, ev) {
+            std.json.encode<str>(mask_secret_value(ev))
+        } else {
+            std.json.encode<str>(ev)
+        }
+        renv = "$renv$k:$v"
+    }
+    renv = "$renv}"
+    let model_json = if plan.model.is_empty() { "null" } else { std.json.encode<str>(plan.model) }
+    "{\"module\":${liate.aum.module_to_json(plan.module)},\"agentName\":${std.json.encode<str>(plan.agent_name)},\"agentVersion\":${std.json.encode<str>(plan.agent_version)},\"model\":$model_json,\"maxSteps\":${plan.max_steps},\"resolvedEnv\":$renv,\"secretCount\":${plan.secret_values.len()}}"
+}

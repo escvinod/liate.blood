@@ -1,0 +1,12 @@
+/// `liate`: pure-Blood runtime for AI agents built around the 5-layer LIATE architecture
+/// (`llm`, `integration`, `agent`, `tools`, `environment`).
+Workspace {
+    toolchain: "0.0.28"
+    members: [
+        "src",
+        "wasm",
+        "cli",
+        "examples/repo_analyst",
+        "lab",
+    ]
+}

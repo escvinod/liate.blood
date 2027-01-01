@@ -1,0 +1,163 @@
+/// `liate.agent`: Google A2A v1.0 protocol support (Agent Card, JSON-RPC `message/send`,
+/// REST `/v1/message:send`, and reply extraction) — pure Blood (`caps: []`).
+namespace liate.agent
+
+/// A2A v1.0 skill entry exposed on an Agent Card.
+@derive(Eq, Show)
+pub struct A2aSkill {
+    pub id: str
+    pub name: str
+    pub description: str = ""
+}
+
+/// Full options for building a Google A2A v1.0 Agent Card.
+@derive(Eq, Show)
+pub struct A2aCardOptions {
+    pub name: str
+    pub version: str = "0.6.1"
+    pub description: str = ""
+    pub base_url: str = "http://localhost:7071"
+    pub streaming: bool = true
+    pub skills: Vec<A2aSkill> = []
+}
+
+/// Parsed incoming Google A2A v1.0 `message/send` request.
+@derive(Eq, Show)
+pub struct A2aRequest {
+    pub rpc_id: str = "1"
+    pub method: str = "message/send"
+    pub message_id: str = ""
+    pub text: str = ""
+}
+
+priv fn trim_slash(raw: str) -> str {
+    let s = raw.trim()
+    while s.ends_with("/") && s.len() > 1 {
+        s = s[0..(s.len() - 1)].clone()
+    }
+    s
+}
+
+/// Builds a compliant Google A2A v1.0 Agent Card JSON document (`/.well-known/agent-card.json`).
+pub fn build_a2a_agent_card(options: A2aCardOptions) -> str {
+    let clean_base = trim_slash(options.base_url)
+    let skills_json = "["
+    for i in 0u64..options.skills.len() {
+        if i > 0 { skills_json = "$skills_json," }
+        let sk = options.skills[i]
+        skills_json = "$skills_json{\"id\":${std.json.encode<str>(sk.id)},\"name\":${std.json.encode<str>(sk.name)},\"description\":${std.json.encode<str>(sk.description)},\"tags\":[]}"
+    }
+    skills_json = "$skills_json]"
+    let stream_str = if options.streaming { "true" } else { "false" }
+    "{\"name\":${std.json.encode<str>(options.name)},\"version\":${std.json.encode<str>(options.version)},\"description\":${std.json.encode<str>(options.description)},\"supportedInterfaces\":[{\"url\":${std.json.encode<str>("$clean_base/a2a")},\"protocolBinding\":\"JSONRPC\",\"protocolVersion\":\"1.0\"},{\"url\":${std.json.encode<str>("$clean_base/v1/message:send")},\"protocolBinding\":\"HTTP+JSON\",\"protocolVersion\":\"1.0\"}],\"capabilities\":{\"streaming\":$stream_str,\"pushNotifications\":false,\"extendedAgentCard\":false},\"defaultInputModes\":[\"text/plain\",\"application/json\"],\"defaultOutputModes\":[\"text/plain\",\"application/json\"],\"skills\":$skills_json}"
+}
+
+/// Builds an A2A v1.0 JSON-RPC `message/send` request payload.
+pub fn build_a2a_send_rpc(rpc_id: str, msg_id: str, text: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode<str>(rpc_id)},\"method\":\"message/send\",\"params\":{\"message\":{\"kind\":\"message\",\"messageId\":${std.json.encode<str>(msg_id)},\"role\":\"user\",\"parts\":[{\"kind\":\"text\",\"text\":${std.json.encode<str>(text)}}]}}}"
+}
+
+/// Builds an A2A v1.0 JSON-RPC task completion response payload.
+pub fn build_a2a_task_response(rpc_id: str, task_id: str, text: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode<str>(rpc_id)},\"result\":{\"kind\":\"task\",\"id\":${std.json.encode<str>(task_id)},\"status\":{\"state\":\"completed\",\"message\":{\"kind\":\"message\",\"role\":\"agent\",\"parts\":[{\"kind\":\"text\",\"text\":${std.json.encode<str>(text)}}]}}}}"
+}
+
+priv fn extract_parts_text(msg: std.json.Value) -> str {
+    let .Some(parts) = msg.get_view("parts") else { return "" }
+    if !parts.is_array() { return "" }
+    let out = ""
+    for i in 0u64..parts.len() {
+        let .Some(p) = parts.at_view(i) else { continue }
+        if p.get_view("text") is .Some(tv) {
+            if tv.is_str() {
+                let chunk = tv.as_str() ?? ""
+                if !chunk.is_empty() {
+                    if !out.is_empty() { out = "$out\n" }
+                    out = "$out$chunk"
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Parses an incoming A2A v1.0 JSON-RPC `message/send` OR REST `/v1/message:send` request body.
+pub fn parse_a2a_request(raw_json: str) -> A2aRequest fails { Error } {
+    let val = std.json.Value.parse(raw_json) catch {
+        std.json.Bad { .. } => fail Error { kind: .InvalidConfig, message: "invalid A2A JSON payload" }
+    }
+    if !val.is_object() {
+        fail Error { kind: .InvalidConfig, message: "A2A payload must be a JSON object" }
+    }
+    let rpc_id = match val.get_view("id") {
+        .Some(v) => if v.is_str() { v.as_str() ?? "1" } else { v.encode() }
+        .None => "1"
+    }
+    let method = match val.get_view("method") {
+        .Some(v) => v.as_str() ?? "message/send"
+        .None => "message/send"
+    }
+    let msg_val = if val.get_view("params") is .Some(params) {
+        match params.get_view("message") {
+            .Some(m) => m.to_owned()
+            .None => params.to_owned()
+        }
+    } else if val.get_view("message") is .Some(m) {
+        m.to_owned()
+    } else {
+        val
+    }
+    let message_id = match msg_val.get_view("messageId") {
+        .Some(v) => v.as_str() ?? ""
+        .None => ""
+    }
+    let text = extract_parts_text(msg_val)
+    if text.is_empty() {
+        if msg_val.get_view("text") is .Some(tv) {
+            if tv.is_str() { text = tv.as_str() ?? "" }
+        }
+    }
+    if text.is_empty() {
+        fail Error { kind: .InvalidConfig, message: "A2A message contains no text part" }
+    }
+    A2aRequest { rpc_id, method, message_id, text }
+}
+
+/// Extracts reply text from an A2A v1.0 JSON-RPC or REST response (`status.message.parts`, `artifacts[].parts`, or `result.parts`).
+pub fn extract_a2a_reply_text(raw_json: str) -> str {
+    let val = std.json.Value.parse(raw_json) catch {
+        std.json.Bad { .. } => return raw_json.clone()
+    }
+    let root = match val.get_view("result") {
+        .Some(r) => r.to_owned()
+        .None => val
+    }
+    if root.get_view("status") is .Some(st) {
+        if st.get_view("message") is .Some(m) {
+            let t = extract_parts_text(m.to_owned())
+            if !t.is_empty() { return t }
+        }
+    }
+    if root.get_view("parts") is .Some(_) {
+        let t = extract_parts_text(root)
+        if !t.is_empty() { return t }
+    }
+    if root.get_view("artifacts") is .Some(arts) {
+        if arts.is_array() {
+            let collected = ""
+            for i in 0u64..arts.len() {
+                let .Some(art) = arts.at_view(i) else { continue }
+                let t = extract_parts_text(art.to_owned())
+                if !t.is_empty() {
+                    if !collected.is_empty() { collected = "$collected\n" }
+                    collected = "$collected$t"
+                }
+            }
+            if !collected.is_empty() { return collected }
+        }
+    }
+    if root.get_view("text") is .Some(tv) {
+        if tv.is_str() { return tv.as_str() ?? "" }
+    }
+    raw_json.clone()
+}

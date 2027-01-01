@@ -1,0 +1,68 @@
+/// Real `liate` lab agent using the 5-layer LIATE spine,
+/// Sarvam AI v2, and remote HTTP MCP (`mcp.agentmail.to`).
+/// Secret key is loaded strictly from `AGENTMAIL_API_KEY` in `.env` — never hardcoded here.
+namespace lab.mail
+
+pub fn llm() -> liate.llm.Spec {
+    liate.llm.Spec.new()
+        .with_budget(6, 30_000)
+        .with_model(liate.llm.ModelSpec.sarvam("primary", liate.llm.MODEL_AUTO))
+}
+
+pub fn integration() -> liate.integration.Integrations {
+    liate.integration.Integrations.new()
+        .memory("inbox-history", "session")
+}
+
+pub fn agent() -> liate.agent.Agent {
+    liate.agent.Agent.new("mail-agent")
+        .with_version("0.1.0")
+        .with_instructions("You are a concise email assistant backed by AgentMail MCP tools. Inspect the inbox carefully. Never send or delete emails unless explicitly told to.")
+        .with_guardrails(
+            liate.agent.Guardrails.new()
+                .on_input(.BlockSecrets)
+                .on_input(.MaxChars { limit: 4_000 })
+                .approve_tool("mail.send_message", .Human)
+                .approve_tool("mail.delete_message", .Human)
+        )
+        .with_graph(
+            liate.agent.Graph.new("inbox")
+                .add_node(liate.agent.NodeSpec {
+                    id: "inbox",
+                    model: "primary",
+                    tools: ["mail.list_inboxes", "mail.list_threads", "mail.get_thread", "mail.list_messages"],
+                    edges: [liate.agent.Edge { label: "done", target: "END" }],
+                    max_visits: 1,
+                })
+        )
+}
+
+pub fn tools() -> liate.tools.Registry {
+    liate.tools.Registry.new()
+        .add_mcp_http("mail", r"https://mcp.agentmail.to/mcp?apiKey=${AGENTMAIL_API_KEY}")
+}
+
+pub fn environment() -> liate.environment.Environment {
+    liate.environment.Environment.sandbox()
+        .allow_host("api.sarvam.ai")
+        .allow_host("mcp.agentmail.to")
+}
+
+test "lab mail agent passes LIATE verification" {
+    let l = llm()
+    let .Ok(()) = try l.validate() else { assert false }
+
+    let a = agent()
+    let .Ok(()) = try a.validate() else { assert false }
+    assert a.guardrails.check_input("List recent inbox threads") is .Allowed { .. }
+    assert a.guardrails.needs_approval("mail.send_message")
+
+    let reg = tools()
+    // HTTP MCP is allowed on BOTH native and Cloudflare Workers.
+    let .Ok(()) = try liate.tools.authorize(reg, ["mail.*"], "mail.list_threads", .Native) else { assert false }
+    let .Ok(()) = try liate.tools.authorize(reg, ["mail.*"], "mail.list_threads", .CloudflareWorker) else { assert false }
+
+    let env = environment()
+    assert env.can_connect("api.sarvam.ai")
+    assert env.can_connect("mcp.agentmail.to")
+}

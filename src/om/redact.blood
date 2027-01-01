@@ -1,0 +1,173 @@
+/// `liate.om`: Secret masking and deep JSON redaction (pure Blood port of `liate.cpp` `src/om/redact.cpp`).
+namespace liate.om
+
+/// Masks a single secret value (`abcd***wxyz`, `***` for short secrets, `[REDACTED]` if empty).
+pub fn mask_secret_value(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return "[REDACTED]" }
+    if trimmed.len() <= 8 { return "***" }
+    "${trimmed[0..4]}***${trimmed[(trimmed.len() - 4)..trimmed.len()]}"
+}
+
+priv fn is_token_char(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+        || b == 45
+        || b == 46
+}
+
+priv fn replace_all_secret(text: str, secret: str) -> str {
+    if secret.len() < 6 { return text.clone() }
+    let masked = mask_secret_value(secret)
+    let out = ""
+    let cursor: u64 = 0
+    while cursor < text.len() {
+        let slice = text[cursor..text.len()].clone()
+        let hit = try slice.find(secret)
+        if hit is .Ok(offset) {
+            out = "$out${slice[0..offset]}$masked"
+            cursor = cursor + offset + secret.len()
+        } else {
+            out = "$out$slice"
+            break
+        }
+    }
+    out
+}
+
+priv fn redact_prefix_tokens(text: str, prefix: str) -> str {
+    let out = ""
+    let cursor: u64 = 0
+    let bytes = std.bytes.of_str(text)
+    while cursor < text.len() {
+        let slice = text[cursor..text.len()].clone()
+        let hit = try slice.find(prefix)
+        let .Ok(offset) = hit else {
+            out = "$out$slice"
+            break
+        }
+        let start = cursor + offset
+        let end = start + prefix.len()
+        while end < bytes.len() && is_token_char(bytes[end]) {
+            end += 1
+        }
+        if end - start >= 10 {
+            let token = text[start..end].clone()
+            out = "$out${slice[0..offset]}${mask_secret_value(token)}"
+            cursor = end
+        } else {
+            out = "$out${text[cursor..end]}"
+            cursor = end
+        }
+    }
+    out
+}
+
+priv fn redact_bearer(text: str) -> str {
+    let lower = liate.aum.ascii_lower(text)
+    let out = ""
+    let cursor: u64 = 0
+    let bytes = std.bytes.of_str(text)
+    while cursor < text.len() {
+        let rest_lower = lower[cursor..lower.len()].clone()
+        let .Ok(offset) = try rest_lower.find("bearer ") else {
+            out = "$out${text[cursor..text.len()]}"
+            break
+        }
+        let pos = cursor + offset
+        let idx = pos + 7
+        while idx < bytes.len() && (bytes[idx] == 32 || bytes[idx] == 9) {
+            idx += 1
+        }
+        let tok_start = idx
+        while idx < bytes.len() && bytes[idx] != 32 && bytes[idx] != 9 && bytes[idx] != 10 && bytes[idx] != 13 && bytes[idx] != 34 && bytes[idx] != 39 {
+            idx += 1
+        }
+        if idx - tok_start >= 6 {
+            let tok = text[tok_start..idx].clone()
+            out = "$out${text[cursor..pos]}Bearer ${mask_secret_value(tok)}"
+            cursor = idx
+        } else {
+            let next_pos = if idx > pos + 7 { idx } else { pos + 7 }
+            out = "$out${text[cursor..next_pos]}"
+            cursor = next_pos
+        }
+    }
+    out
+}
+
+/// Redacts exact `secret_values`, `Bearer <token>` headers, and common API key prefixes in plain text.
+pub fn redact_string(text: str, secret_values: [str]) -> str {
+    let out = text.clone()
+    for secret in secret_values {
+        out = replace_all_secret(out, secret)
+    }
+    out = redact_bearer(out)
+    let prefixes: Vec<str> = [
+        "sk_", "sk-", "pk_", "pk-", "am_", "nt_live_", "nsk_live_", "vck_", "msk-", "cfat_", "ghp_", "AKIA", "AIza",
+    ]
+    for prefix in prefixes {
+        out = redact_prefix_tokens(out, prefix)
+    }
+    out
+}
+
+pub fn is_sensitive_key(key: str) -> bool {
+    let kl = liate.aum.ascii_lower(key)
+    kl == "authorization"
+        || kl == "auth"
+        || kl == "x-api-key"
+        || kl.ends_with("api_key")
+        || kl.ends_with("api-key")
+        || kl.ends_with("apikey")
+        || kl.ends_with("token")
+        || kl.ends_with("secret")
+        || kl.ends_with("password")
+        || kl.ends_with("passwd")
+        || kl.ends_with("credential")
+        || kl.ends_with("private_key")
+        || kl.ends_with("private-key")
+        || kl.ends_with("subscription_key")
+        || kl.ends_with("subscription-key")
+}
+
+/// Recursively redacts sensitive keys and secret substrings inside a `std.json.Value`, returning compact JSON.
+pub fn redact_json_value(val: std.json.Value, secret_values: [str]) -> str {
+    if val.is_str() {
+        let masked = redact_string(val.as_str() ?? "", secret_values)
+        return std.json.encode<str>(masked)
+    }
+    if val.is_array() {
+        let out = "["
+        for i in 0u64..val.len() {
+            if i > 0 { out = "$out," }
+            let .Some(item) = val.at_view(i) else { continue }
+            out = "$out${redact_json_value(item, secret_values)}"
+        }
+        return "$out]"
+    }
+    match val {
+        .Object { keys, values } => {
+            let out = "{"
+            for i in 0u64..keys.len() {
+                if i > 0 { out = "$out," }
+                let k = keys[i]
+                let ek = std.json.encode<str>(k)
+                let ev = if is_sensitive_key(k) {
+                    if values[i].is_str() {
+                        std.json.encode<str>(mask_secret_value(values[i].as_str() ?? ""))
+                    } else {
+                        "\"[REDACTED]\""
+                    }
+                } else {
+                    redact_json_value(values[i], secret_values)
+                }
+                out = "$out$ek:$ev"
+            }
+            "$out}"
+        }
+        other => other.encode()
+    }
+}

@@ -1,0 +1,54 @@
+/// Pure VM unit tests for Google A2A v1.0 and multi-agent `liate.json` project manifests.
+namespace liate.tests
+
+test "a2a v1.0 agent card, rpc round-trip, and reply extraction" {
+    let skills: Vec<liate.agent.A2aSkill> = [
+        liate.agent.A2aSkill { id: "triage", name: "Triage", description: "Triage headless tasks" },
+    ]
+    let card = liate.agent.build_a2a_agent_card(liate.agent.A2aCardOptions {
+        name: "liate-heart",
+        version: "0.6.1",
+        description: "A code-first AI agent studio written in Blood.",
+        base_url: "https://example.workers.dev/",
+        skills,
+    })
+    assert card.contains("\"supportedInterfaces\"")
+    assert card.contains("\"protocolBinding\":\"JSONRPC\"")
+    assert card.contains("\"protocolBinding\":\"HTTP+JSON\"")
+    assert card.contains("\"protocolVersion\":\"1.0\"")
+    assert card.contains("\"url\":\"https://example.workers.dev/a2a\"")
+    assert card.contains("\"url\":\"https://example.workers.dev/v1/message:send\"")
+    assert card.contains("\"extendedAgentCard\":false")
+    assert card.contains("\"id\":\"triage\"")
+
+    let rpc = liate.agent.build_a2a_send_rpc("rpc-7", "msg-1", "ping heart")
+    let .Ok(req) = try liate.agent.parse_a2a_request(rpc) else { assert false }
+    assert req.rpc_id == "rpc-7"
+    assert req.method == "message/send"
+    assert req.message_id == "msg-1"
+    assert req.text == "ping heart"
+
+    let reply_json = liate.agent.build_a2a_task_response("rpc-7", "task-9", "pong from Blood")
+    assert liate.agent.extract_a2a_reply_text(reply_json) == "pong from Blood"
+
+    // REST /v1/message:send shape
+    let rest_req = "{\"message\":{\"messageId\":\"m2\",\"parts\":[{\"text\":\"hello rest\"}]}}"
+    let .Ok(parsed_rest) = try liate.agent.parse_a2a_request(rest_req) else { assert false }
+    assert parsed_rest.text == "hello rest"
+}
+
+test "aum project manifest parses liate.json and blocks path traversal" {
+    let ok_src = "{\"name\":\"acme-agents\",\"agents\":[{\"id\":\"triage\",\"path\":\"./agents/triage.json\",\"triggers\":[\"http\",\"webhook\"]}],\"env\":[\"CLOUDFLARE_API_TOKEN\"],\"previews\":true}"
+    let .Ok(proj) = try liate.aum.parse_project_str(ok_src) else { assert false }
+    assert proj.name == "acme-agents"
+    assert proj.agents.len() == 1
+    assert proj.previews
+    let .Some(found) = proj.find_agent("triage") else { assert false }
+    assert found.path == "./agents/triage.json"
+    let encoded = liate.aum.project_to_json(proj)
+    assert encoded.contains("\"triage\"")
+
+    let bad_src = "{\"name\":\"bad\",\"agents\":[{\"id\":\"x\",\"path\":\"../secret.json\"}]}"
+    let .Err(e) = try liate.aum.parse_project_str(bad_src) else { assert false }
+    assert e.message.contains("must not escape")
+}

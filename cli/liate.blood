@@ -1,0 +1,705 @@
+/// `liate` — pure-Blood CLI for the 5-layer LIATE AI agent architecture
+/// (`llm` -> `integration` -> `agent` -> `tools` -> `environment`).
+///
+/// Modular layout:
+/// - `cli/spec.blood`: `.blood` manifest parser, `.env` loader & static verifier
+/// - `cli/http_client.blood`: OS TLS (`curl`) client, dynamic `/models` discovery & MCP client
+/// - `cli/integration.blood`: confined `integration.knowledge` & `SKILL.md` loader
+/// - `cli/runner.blood`: `run`, `mcp-call`, `replay` (+ `--otlp`) execution engine
+/// - `cli/mcp_server.blood`: built-in stateless `mcp.stdio` server
+/// - `cli/liate.blood`: CLI entry point & command dispatcher
+namespace liate_cli
+
+priv fn say(text: str) needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str(text)
+    std.sys.Stdio.write_out(bytes.view_of()) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("liate: stdout write failed ($kind)")
+        }
+    }
+}
+
+pub fn eprint_err(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("liate: $msg")
+}
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(
+        "liate 0.6.1 (pure Blood 0.0.28)\nUsage:\n  liate check           <agent.blood|agent.json|liate.json>\n  liate aum-check       <agent.json>\n  liate aum-plan        <agent.json> [--model-tag <tag>]\n  liate a2a-card        <agent.blood|agent.json> [--base-url <url>]\n  liate a2a-send        <url> --input \"<text>\"\n  liate oauth-discover  <mcp_url>\n  liate oauth-challenge <www_authenticate_header>\n  liate agents          <list|get|create|update|delete> [name] [--dir <dir>] [--model <m>] [--intent <i>] [--json <raw>]\n  liate skills          <find|list|get|add|update|delete> [id/query] [--limit N] [--content <md>] [--refresh]\n  liate mcp             [find|list|get|add|update|delete] [name/query] [--limit N] [--json <raw>]\n  liate graph           <agent.blood>\n  liate models          <agent.blood|agent.json> [--refresh]\n  liate run             <agent.blood|agent.json> --input \"<prompt>\" [--model <provider>/<model>] [--model-tag <tag>] [--trace <path>] [--refresh-models]\n  liate mcp-call        <agent.blood|agent.json> <tool_server> <method> [params_json] [--refresh]\n  liate math            \"<expression>\"\n  liate redact          <text>\n  liate extract-json    <text>\n  liate replay          <trace.jsonl> [--otlp]\n  liate cache           [clear]",
+    )
+}
+
+priv fn parent_dir_simple(path: str) -> str {
+    let last: Option<u64> = .None
+    let bytes = std.bytes.of_str(path)
+    for i in 0u64..bytes.len() {
+        if bytes[i] == 47 || bytes[i] == 92 {
+            last = .Some(i)
+        }
+    }
+    match last {
+        .Some(idx) => if idx == 0 { path[0..1].clone() } else { path[0..idx].clone() }
+        .None => "."
+    }
+}
+
+priv fn cmd_project_check(path: str, text: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let proj = liate.aum.parse_project_str(text) catch {
+        err => {
+            eprint_err(err.message)
+            return 1
+        }
+    }
+    let base = parent_dir_simple(path)
+    for a in proj.agents {
+        let rel = if a.path.starts_with("./") { a.path[2..a.path.len()].clone() } else { a.path.clone() }
+        let full = join_path_simple(base, rel)
+        let rc = cmd_aum_check(full)
+        if rc != 0 { return rc }
+    }
+    say("ok: project '${proj.name}' (${proj.agents.len()} agent(s), previews=${proj.previews})\n")
+    0
+}
+
+priv fn cmd_aum_check(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => {
+            eprint_err("failed to read '$path' ($kind)")
+            return 1
+        }
+        std.Malformed { .. } => {
+            eprint_err("file '$path' is not valid UTF-8")
+            return 1
+        }
+    }
+    let parsed_res = try std.json.Value.parse(text)
+    if parsed_res is .Ok(v) {
+        if liate.aum.is_project_manifest(v) {
+            return cmd_project_check(path, text)
+        }
+    }
+    let m = liate.aum.parse_module_str(text) catch {
+        err => {
+            eprint_err(err.message)
+            return 1
+        }
+    }
+    say("ok: ${m.agent_name}@${m.agent_version} (aum=v${m.spec_version}, strategy=${m.strategy}, max_steps=${m.max_steps}, env_keys=${m.env_entries.len()})\n")
+    0
+}
+
+priv fn cmd_a2a_card(path: str, base_url: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let name = ""
+    let version = "0.6.1"
+    let desc = "A code-first AI agent studio written in Blood."
+    if path.ends_with(".json") {
+        let parsed = load_json_object(path) catch {
+            err => {
+                eprint_err(err.message)
+                return 1
+            }
+        }
+        ensure_not_project_manifest(parsed, "generate an A2A Agent Card for") catch {
+            err => {
+                eprint_err(err.message)
+                return 1
+            }
+        }
+        let m = liate.aum.parse_module_value(parsed) catch {
+            err => {
+                eprint_err(err.message)
+                return 1
+            }
+        }
+        name = m.agent_name
+        version = m.agent_version
+        if !m.agent_intent.is_empty() { desc = m.agent_intent }
+    } else {
+        let m = load_manifest(path) catch {
+            err => {
+                eprint_err(err.message)
+                return 1
+            }
+        }
+        name = m.name
+        version = m.version
+        if !m.instructions.is_empty() { desc = m.instructions }
+    }
+    let skills: Vec<liate.agent.A2aSkill> = [
+        liate.agent.A2aSkill { id: name.clone(), name: name.clone(), description: desc.clone() },
+    ]
+    let card = liate.agent.build_a2a_agent_card(liate.agent.A2aCardOptions {
+        name,
+        version,
+        description: desc,
+        base_url: base_url.clone(),
+        skills,
+    })
+    say("$card\n")
+    0
+}
+
+priv fn opt_str_json(val: Option<str>) -> str {
+    match val {
+        .Some(s) => std.json.encode<str>(s)
+        .None => "null"
+    }
+}
+
+priv fn cmd_oauth_discover(resource_url: str) -> u8 needs { std.sys.Stdio } {
+    let canonical = mcp.oauth.canonical_resource_uri(resource_url) catch {
+        err => {
+            eprint_err("oauth discovery failed: $err")
+            return 1
+        }
+    }
+    let candidates = mcp.oauth.protected_resource_metadata_candidates(resource_url) catch {
+        err => {
+            eprint_err("oauth discovery failed: $err")
+            return 1
+        }
+    }
+    let list_json = "["
+    for i in 0u64..candidates.len() {
+        if i > 0 { list_json = "$list_json," }
+        let c = candidates[i]
+        list_json = "$list_json{\"url\":${std.json.encode<str>(c.url)},\"expected_resource\":${std.json.encode<str>(c.expected_resource)}}"
+    }
+    list_json = "$list_json]"
+    say("{\"resource\":${std.json.encode<str>(canonical)},\"candidates\":$list_json}\n")
+    0
+}
+
+priv fn cmd_oauth_challenge(header_val: str) -> u8 needs { std.sys.Stdio } {
+    let challenges = mcp.oauth.parse_www_authenticate(header_val) catch {
+        err => {
+            eprint_err("oauth challenge parse failed: $err")
+            return 1
+        }
+    }
+    let out = "["
+    for i in 0u64..challenges.len() {
+        if i > 0 { out = "$out," }
+        let b = challenges[i]
+        out = "$out{\"realm\":${opt_str_json(b.realm)},\"resource_metadata\":${opt_str_json(b.resource_metadata)},\"scope\":${opt_str_json(b.scope)},\"error\":${opt_str_json(b.error)},\"error_description\":${opt_str_json(b.error_description)}}"
+    }
+    out = "$out]"
+    say("$out\n")
+    0
+}
+
+priv fn cmd_a2a_send(url: str, text: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if text.is_empty() {
+        eprint_err("missing --input \"<text>\"")
+        return 2
+    }
+    let body = liate.agent.build_a2a_send_rpc("1", "msg-${std.perf.now_ns()}", text)
+    let resp = http_post_json(url, [], body) catch {
+        err => {
+            eprint_err(err.message)
+            return 1
+        }
+    }
+    say("${liate.agent.extract_a2a_reply_text(resp)}\n")
+    0
+}
+
+priv fn cmd_aum_plan(path: str, model_tag: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let parsed = load_json_object(path) catch {
+        err => {
+            eprint_err(err.message)
+            return 1
+        }
+    }
+    ensure_not_project_manifest(parsed, "plan") catch {
+        err => {
+            eprint_err(err.message)
+            return 1
+        }
+    }
+    let plan = liate.om.prepare_run_plan(parsed, [], model_tag) catch {
+        err => {
+            eprint_err(err.message)
+            return 1
+        }
+    }
+    say("${liate.om.plan_to_json(plan)}\n")
+    0
+}
+
+priv fn cmd_check(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if path.ends_with(".json") {
+        return cmd_aum_check(path)
+    }
+    let m = load_manifest(path) catch {
+        err => {
+            eprint_err(err.message)
+            return 1
+        }
+    }
+    let issues = verify_manifest(m)
+    if !issues.is_empty() {
+        eprint_err("check failed for '${m.name}' (${issues.len()} issues):")
+        for iss in issues {
+            std.sys.Stdio.eprintln("  - $iss")
+        }
+        return 1
+    }
+    say("ok: ${m.name}@${m.version} (${m.models.len()} models, ${m.nodes.len()} nodes, ${m.tools.len()} tools, target=${m.target})\n")
+    0
+}
+
+priv fn cmd_graph(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let m = load_manifest(path) catch {
+        err => {
+            eprint_err(err.message)
+            return 1
+        }
+    }
+    let g = manifest_to_graph(m)
+    say(g.to_mermaid())
+    0
+}
+
+priv fn cmd_models(path: str, refresh: bool) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+{
+    let out = list_models_text(path, refresh) catch {
+        err => {
+            eprint_err(err.message)
+            return 1
+        }
+    }
+    say(out)
+    0
+}
+
+priv fn cmd_replay(path: str, as_otlp: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let summary = summarize_trace(path, as_otlp) catch {
+        err => {
+            eprint_err(err.message)
+            return 1
+        }
+    }
+    say(summary)
+    0
+}
+
+priv fn cmd_cache(sub: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let dir = cache_dir()
+    if sub == "clear" {
+        let n = clear_cache()
+        say("cleared $n cache file(s) from $dir\n")
+        return 0
+    }
+    let m_exists = std.sys.Fs.exists(join_path_simple(dir, "models.json")) ?? false
+    let p_exists = std.sys.Fs.exists(join_path_simple(dir, "mcp.json")) ?? false
+    say("cache dir: $dir\n  models.json: $m_exists\n  mcp.json:    $p_exists\n")
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.is_empty() {
+        print_usage()
+        return 2
+    }
+    let cmd = args[0]
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        print_usage()
+        return 0
+    }
+    if cmd == "mcp" {
+        if args.len() == 1 {
+            return cmd_mcp()
+        }
+        let sub = args[1]
+        if sub == "list" {
+            let out = list_saved_mcp_servers() catch {
+                err => { eprint_err(err.message); return 1 }
+            }
+            say("$out\n")
+            return 0
+        }
+        if args.len() < 3 {
+            eprint_err("usage: liate mcp <find|list|get|add|update|delete> <name/query> [--limit N] [--json <raw>]")
+            return 2
+        }
+        let target = args[2]
+        if sub == "find" || sub == "search" {
+            let lim: u64 = 10
+            let i: u64 = 3
+            while i < args.len() {
+                if args[i] == "--limit" && i + 1 < args.len() {
+                    lim = std.num.parse_u64(args[i + 1]) catch {
+                        std.Malformed { .. } => 10u64
+                        std.Overflow { .. } => 10u64
+                    }
+                    i += 2
+                } else { i += 1 }
+            }
+            let items = search_mcp_registry(target, lim) catch {
+                err => { eprint_err(err.message); return 1 }
+            }
+            say(format_mcp_registry_search(target, items.view_of()))
+            return 0
+        }
+        if sub == "get" {
+            let json = get_saved_mcp_server(target) catch {
+                err => { eprint_err(err.message); return 1 }
+            }
+            say("$json\n")
+            return 0
+        }
+        if sub == "add" || sub == "create" || sub == "update" {
+            let raw_json = ""
+            let i: u64 = 3
+            while i < args.len() {
+                if args[i] == "--json" && i + 1 < args.len() {
+                    raw_json = args[i + 1].clone()
+                    i += 2
+                } else { i += 1 }
+            }
+            if !raw_json.is_empty() {
+                let saved = upsert_mcp_server(target, raw_json) catch {
+                    err => { eprint_err(err.message); return 1 }
+                }
+                say("ok: saved MCP server '$target' -> $saved\n")
+                return 0
+            }
+            let (saved, json) = add_mcp_server_from_registry(target) catch {
+                err => { eprint_err(err.message); return 1 }
+            }
+            say("ok: added MCP server '$target' -> $saved\n$json\n")
+            return 0
+        }
+        if sub == "delete" || sub == "rm" {
+            let removed = delete_saved_mcp_server(target) catch {
+                err => { eprint_err(err.message); return 1 }
+            }
+            say("{\"deleted\":$removed,\"name\":${std.json.encode<str>(target)}}\n")
+            return if removed { 0 } else { 1 }
+        }
+        eprint_err("unknown mcp subcommand '$sub' (expected find|list|get|add|update|delete)")
+        return 2
+    }
+    if cmd == "agents" {
+        if args.len() < 2 {
+            eprint_err("usage: liate agents <list|get|create|update|delete> [name] [--dir <dir>] [--model <m>] [--intent <i>] [--json <raw>]")
+            return 2
+        }
+        let sub = args[1]
+        let base_dir = ""
+        let model = "cloudflare/auto"
+        let intent = "You are a helpful headless AI agent."
+        let raw_json = ""
+        let i: u64 = 2
+        while i < args.len() {
+            if args[i] == "--dir" && i + 1 < args.len() {
+                base_dir = args[i + 1].clone(); i += 2
+            } else if args[i] == "--model" && i + 1 < args.len() {
+                model = args[i + 1].clone(); i += 2
+            } else if args[i] == "--intent" && i + 1 < args.len() {
+                intent = args[i + 1].clone(); i += 2
+            } else if args[i] == "--json" && i + 1 < args.len() {
+                raw_json = args[i + 1].clone(); i += 2
+            } else { i += 1 }
+        }
+        if sub == "list" {
+            let out = list_local_agents(base_dir) catch {
+                err => { eprint_err(err.message); return 1 }
+            }
+            say("$out\n")
+            return 0
+        }
+        if args.len() < 3 {
+            eprint_err("missing agent name for 'agents $sub'")
+            return 2
+        }
+        let name = args[2]
+        if sub == "get" {
+            let out = get_local_agent(base_dir, name) catch {
+                err => { eprint_err(err.message); return 1 }
+            }
+            say("$out\n")
+            return 0
+        }
+        if sub == "create" || sub == "add" || sub == "init" {
+            let (path, spec) = create_local_agent(CreateAgentOptions {
+                dir: base_dir,
+                name: name.clone(),
+                model,
+                intent,
+            }) catch {
+                err => { eprint_err(err.message); return 1 }
+            }
+            say("ok: created agent '$name' -> $path\n$spec\n")
+            return 0
+        }
+        if sub == "update" {
+            if raw_json.is_empty() {
+                eprint_err("usage: liate agents update <name> --json '<agent.json>' [--dir <dir>]")
+                return 2
+            }
+            let path = update_local_agent(base_dir, name, raw_json) catch {
+                err => { eprint_err(err.message); return 1 }
+            }
+            say("ok: updated agent '$name' -> $path\n")
+            return 0
+        }
+        if sub == "delete" || sub == "rm" {
+            let removed = delete_local_agent(base_dir, name) catch {
+                err => { eprint_err(err.message); return 1 }
+            }
+            say("{\"deleted\":$removed,\"name\":${std.json.encode<str>(name)}}\n")
+            return if removed { 0 } else { 1 }
+        }
+        eprint_err("unknown agents subcommand '$sub' (expected list|get|create|update|delete)")
+        return 2
+    }
+    if cmd == "cache" {
+        let sub = if args.len() > 1 { args[1] } else { "" }
+        return cmd_cache(sub)
+    }
+    if args.len() < 2 {
+        eprint_err("missing argument for '$cmd'")
+        print_usage()
+        return 2
+    }
+    let path = args[1]
+    if cmd == "check" {
+        return cmd_check(path)
+    }
+    if cmd == "aum-check" {
+        return cmd_aum_check(path)
+    }
+    if cmd == "aum-plan" {
+        let model_tag = ""
+        let i: u64 = 2
+        while i < args.len() {
+            if args[i] == "--model-tag" && i + 1 < args.len() {
+                model_tag = args[i + 1].clone()
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return cmd_aum_plan(path, model_tag)
+    }
+    if cmd == "a2a-card" {
+        let base_url = "http://localhost:7071"
+        let i: u64 = 2
+        while i < args.len() {
+            if args[i] == "--base-url" && i + 1 < args.len() {
+                base_url = args[i + 1].clone()
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return cmd_a2a_card(path, base_url)
+    }
+    if cmd == "a2a-send" {
+        let msg_text = ""
+        let i: u64 = 2
+        while i < args.len() {
+            if args[i] == "--input" && i + 1 < args.len() {
+                msg_text = args[i + 1].clone()
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return cmd_a2a_send(path, msg_text)
+    }
+    if cmd == "skills" {
+        if args.len() < 2 {
+            eprint_err("usage: liate skills <find|list|get|add|update|delete> [id/query] [--limit N] [--content <md>] [--refresh]")
+            return 2
+        }
+        let sub = args[1]
+        if sub == "list" {
+            say("${list_cached_skills()}\n")
+            return 0
+        }
+        if args.len() < 3 {
+            eprint_err("missing skill id or query for 'skills $sub'")
+            return 2
+        }
+        if sub == "find" || sub == "search" {
+            let lim: u64 = 10
+            let i: u64 = 3
+            while i < args.len() {
+                if args[i] == "--limit" && i + 1 < args.len() {
+                    lim = std.num.parse_u64(args[i + 1]) catch {
+                        std.Malformed { .. } => 10u64
+                        std.Overflow { .. } => 10u64
+                    }
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+            let items = search_skills_sh(args[2], lim) catch {
+                err => {
+                    eprint_err(err.message)
+                    return 1
+                }
+            }
+            say(format_skill_search(args[2], items.view_of()))
+            return 0
+        }
+        if sub == "get" {
+            let out = get_cached_skill(args[2]) catch {
+                err => { eprint_err(err.message); return 1 }
+            }
+            say("$out\n")
+            return 0
+        }
+        if sub == "add" || sub == "create" || sub == "fetch" || sub == "update" {
+            let refresh = sub == "update"
+            let inline_content = ""
+            let i: u64 = 3
+            while i < args.len() {
+                if args[i] == "--refresh" {
+                    refresh = true; i += 1
+                } else if args[i] == "--content" && i + 1 < args.len() {
+                    inline_content = args[i + 1].clone(); i += 2
+                } else { i += 1 }
+            }
+            if !inline_content.is_empty() {
+                let saved = save_local_skill(args[2], inline_content) catch {
+                    err => { eprint_err(err.message); return 1 }
+                }
+                say("ok: saved skill '${args[2]}' (${inline_content.len()} bytes)\nsaved: $saved\n")
+                return 0
+            }
+            let (content, saved_path, source_label) = resolve_remote_skill(args[2], refresh) catch {
+                err => {
+                    eprint_err(err.message)
+                    return 1
+                }
+            }
+            say("ok: skill '${args[2]}' (${content.len()} bytes, source=$source_label)\nsaved: $saved_path\n")
+            return 0
+        }
+        if sub == "delete" || sub == "rm" {
+            let removed = delete_cached_skill(args[2]) catch {
+                err => { eprint_err(err.message); return 1 }
+            }
+            say("{\"deleted\":$removed,\"id\":${std.json.encode<str>(args[2])}}\n")
+            return if removed { 0 } else { 1 }
+        }
+        eprint_err("unknown skills subcommand '$sub' (expected find|list|get|add|update|delete)")
+        return 2
+    }
+    if cmd == "oauth-discover" {
+        return cmd_oauth_discover(path)
+    }
+    if cmd == "oauth-challenge" {
+        return cmd_oauth_challenge(path)
+    }
+    if cmd == "math" {
+        let val = liate.tools.eval_math(path) catch {
+            err => {
+                eprint_err(err.message)
+                return 1
+            }
+        }
+        say("$val\n")
+        return 0
+    }
+    if cmd == "redact" {
+        say("${liate.om.redact_string(path, [])}\n")
+        return 0
+    }
+    if cmd == "extract-json" {
+        let extracted = liate.om.extract_json_payload(path) catch {
+            err => {
+                eprint_err(err.message)
+                return 1
+            }
+        }
+        say("${extracted.encode()}\n")
+        return 0
+    }
+    if cmd == "graph" {
+        return cmd_graph(path)
+    }
+    if cmd == "replay" {
+        let as_otlp = false
+        for i in 2..args.len() {
+            if args[i] == "--otlp" { as_otlp = true }
+        }
+        return cmd_replay(path, as_otlp)
+    }
+    if cmd == "models" {
+        let refresh = false
+        for i in 2..args.len() {
+            if args[i] == "--refresh" { refresh = true }
+        }
+        return cmd_models(path, refresh)
+    }
+    if cmd == "mcp-call" {
+        if args.len() < 4 {
+            eprint_err("usage: liate mcp-call <agent.blood|agent.json> <tool_server> <method> [params_json] [--refresh]")
+            return 2
+        }
+        let params = "{}"
+        let refresh = false
+        for i in 4..args.len() {
+            if args[i] == "--refresh" {
+                refresh = true
+            } else {
+                params = args[i].clone()
+            }
+        }
+        return cmd_mcp_call(McpCallOptions {
+            path: path.clone(),
+            server_name: args[2].clone(),
+            method: args[3].clone(),
+            params_json: params,
+            refresh,
+        })
+    }
+    if cmd == "run" {
+        let prompt = ""
+        let model_override = ""
+        let model_tag = ""
+        let trace_path = ""
+        let refresh_models = false
+        let i: u64 = 2
+        while i < args.len() {
+            let flag = args[i]
+            if flag == "--input" && i + 1 < args.len() {
+                prompt = args[i + 1].clone()
+                i += 2
+            } else if flag == "--model" && i + 1 < args.len() {
+                model_override = args[i + 1].clone()
+                i += 2
+            } else if flag == "--model-tag" && i + 1 < args.len() {
+                model_tag = args[i + 1].clone()
+                i += 2
+            } else if flag == "--trace" && i + 1 < args.len() {
+                trace_path = args[i + 1].clone()
+                i += 2
+            } else if flag == "--refresh-models" {
+                refresh_models = true
+                i += 1
+            } else {
+                i += 1
+            }
+        }
+        return cmd_run(RunOptions {
+            path: path.clone(),
+            prompt,
+            model_override,
+            model_tag,
+            trace_path,
+            refresh_models,
+        })
+    }
+    eprint_err("unknown command '$cmd'")
+    print_usage()
+    2
+}

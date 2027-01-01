@@ -1,0 +1,280 @@
+/// `liate.aum`: Strict acyclic DAG topology sorting (parallel waves) & cyclic Graph validation
+/// (pure Blood port of `liate.cpp` `src/aum/dag.cpp`).
+namespace liate.aum
+
+/// Key-to-list entry preserving deterministic insertion order in pure Blood.
+@derive(Eq, Show)
+pub struct NodeLinks {
+    pub node: str
+    pub items: Vec<str> = []
+}
+
+/// Topologically validated DAG topology with parallel execution `waves`.
+@derive(Eq, Show)
+pub struct ValidatedDagTopology {
+    pub order: Vec<str> = []
+    pub waves: Vec<Vec<str>> = []
+    pub parents: Vec<NodeLinks> = []
+    pub children: Vec<NodeLinks> = []
+    pub terminals: Vec<str> = []
+}
+
+priv fn find_node_idx(ids: [str], target: str) -> Option<u64> {
+    for i in 0u64..ids.len() {
+        if ids[i] == target {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn vec_contains_str(items: [str], target: str) -> bool {
+    for item in items {
+        if item == target { return true }
+    }
+    false
+}
+
+priv fn join_str_vec(items: [str], sep: str) -> str {
+    let out = ""
+    for i in 0u64..items.len() {
+        if i > 0 {
+            out = "$out$sep"
+        }
+        out = "$out${items[i]}"
+    }
+    out
+}
+
+priv fn json_object_has_key(obj: std.json.Value, key: str) -> bool {
+    obj.get_view(key) is .Some(_)
+}
+
+/// Validates a declarative DAG JSON object (`{ "nodes": {...}, "edges"?: [...] }`)
+/// using Kahn's algorithm to produce parallel `waves`, `order`, `parents`, `children`, and `terminals`.
+pub fn validate_dag(spec: std.json.Value) -> ValidatedDagTopology fails { Error } {
+    let .Some(nodes) = spec.get_view("nodes") else {
+        fail Error { message: "[Liate DAG Error]: DAG must define at least one node in 'nodes'." }
+    }
+    let node_ids: Vec<str> = []
+    match nodes {
+        .Object { keys, .. } => {
+            for i in 0u64..keys.len() {
+                node_ids.push(keys.get(i).clone())
+            }
+        }
+        _ => fail Error { message: "[Liate DAG Error]: DAG must define at least one node in 'nodes'." }
+    }
+    if node_ids.is_empty() {
+        fail Error { message: "[Liate DAG Error]: DAG must define at least one node in 'nodes'." }
+    }
+
+    let n = node_ids.len()
+    let parents: Vec<NodeLinks> = []
+    let children: Vec<NodeLinks> = []
+    let in_degree = std.Vec.filled<u64>(n, 0u64)
+    for id in node_ids {
+        parents.push(NodeLinks { node: id.clone() })
+        children.push(NodeLinks { node: id.clone() })
+    }
+
+    // Collect `dependsOn` edges from each node.
+    for to_idx in 0u64..n {
+        let to_id = node_ids[to_idx]
+        let .Some(node_val) = nodes.get_view(to_id) else { continue }
+        let .Some(deps) = node_val.get_view("dependsOn") else { continue }
+        if !deps.is_array() { continue }
+        let seen: Vec<str> = []
+        for i in 0u64..deps.len() {
+            let .Some(dep) = deps.at_view(i) else { continue }
+            let ds = if dep.is_str() { (dep.as_str() ?? "").trim() } else { dep.encode() }
+            if ds.is_empty() || vec_contains_str(seen, ds) { continue }
+            seen.push(ds.clone())
+            let .Some(from_idx) = find_node_idx(node_ids, ds) else {
+                fail Error { message: "[Liate DAG Error]: Node '$to_id' references missing dependency '$ds'." }
+            }
+            if from_idx == to_idx {
+                fail Error { message: "[Liate DAG Error]: Self-loop detected on node '$to_id'. Use Graph for cyclic loops." }
+            }
+            if !vec_contains_str(parents[to_idx].items, ds) {
+                parents[to_idx].items.push(ds)
+                children[from_idx].items.push(to_id.clone())
+                in_degree[to_idx] += 1
+            }
+        }
+    }
+
+    // Collect explicit `{ "from", "to" }` edges.
+    if spec.get_view("edges") is .Some(edges) {
+        if edges.is_array() {
+            for i in 0u64..edges.len() {
+                let .Some(edge) = edges.at_view(i) else { continue }
+                let from_id = match edge.get_view("from") {
+                    .Some(v) => v.as_str() ?? ""
+                    .None => ""
+                }
+                let to_id = match edge.get_view("to") {
+                    .Some(v) => v.as_str() ?? ""
+                    .None => ""
+                }
+                let .Some(from_idx) = find_node_idx(node_ids, from_id) else {
+                    fail Error { message: "[Liate DAG Error]: Node '$to_id' references missing dependency '$from_id'." }
+                }
+                let .Some(to_idx) = find_node_idx(node_ids, to_id) else {
+                    fail Error { message: "[Liate DAG Error]: Edge targets missing node '$to_id'." }
+                }
+                if from_idx == to_idx {
+                    fail Error { message: "[Liate DAG Error]: Self-loop detected on node '$to_id'. Use Graph for cyclic loops." }
+                }
+                if !vec_contains_str(parents[to_idx].items, from_id) {
+                    parents[to_idx].items.push(from_id)
+                    children[from_idx].items.push(to_id)
+                    in_degree[to_idx] += 1
+                }
+            }
+        }
+    }
+
+    // Kahn's algorithm grouped into parallel execution waves.
+    let order: Vec<str> = []
+    let waves: Vec<Vec<str>> = []
+    let frontier: Vec<u64> = []
+    for i in 0u64..n {
+        if in_degree[i] == 0 {
+            frontier.push(i)
+        }
+    }
+    while !frontier.is_empty() {
+        let wave_ids: Vec<str> = []
+        let next_frontier: Vec<u64> = []
+        for u_idx in frontier {
+            let uid = node_ids[u_idx].clone()
+            wave_ids.push(uid.clone())
+            order.push(uid)
+            for child_id in children[u_idx].items {
+                let .Some(v_idx) = find_node_idx(node_ids, child_id) else { continue }
+                in_degree[v_idx] -= 1
+                if in_degree[v_idx] == 0 {
+                    next_frontier.push(v_idx)
+                }
+            }
+        }
+        waves.push(move wave_ids)
+        frontier = move next_frontier
+    }
+
+    if order.len() != n {
+        let cycle_nodes: Vec<str> = []
+        for id in node_ids {
+            if !vec_contains_str(order, id) {
+                cycle_nodes.push(id.clone())
+            }
+        }
+        let joined = join_str_vec(cycle_nodes, ", ")
+        fail Error {
+            message: "[Liate DAG Error]: Cycle detected involving node(s): $joined. Use Graph for cyclic flows.",
+        }
+    }
+
+    let terminals: Vec<str> = []
+    for i in 0u64..n {
+        if children[i].items.is_empty() {
+            terminals.push(node_ids[i].clone())
+        }
+    }
+
+    ValidatedDagTopology { order, waves, parents, children, terminals }
+}
+
+priv fn str_vec_to_json(items: [str]) -> str {
+    let out = "["
+    for i in 0u64..items.len() {
+        if i > 0 { out = "$out," }
+        out = "$out${std.json.encode<str>(items[i])}"
+    }
+    "$out]"
+}
+
+priv fn links_vec_to_json(links: [NodeLinks]) -> str {
+    let out = "{"
+    for i in 0u64..links.len() {
+        if i > 0 { out = "$out," }
+        let k = std.json.encode<str>(links[i].node)
+        let v = str_vec_to_json(links[i].items)
+        out = "$out$k:$v"
+    }
+    "$out}"
+}
+
+/// Encodes a validated DAG topology as compact JSON matching `liate.cpp`.
+pub fn topology_to_json(topo: ValidatedDagTopology) -> str {
+    let waves_json = "["
+    for i in 0u64..topo.waves.len() {
+        if i > 0 { waves_json = "$waves_json," }
+        waves_json = "$waves_json${str_vec_to_json(topo.waves[i])}"
+    }
+    waves_json = "$waves_json]"
+    "{\"order\":${str_vec_to_json(topo.order)},\"waves\":$waves_json,\"parents\":${links_vec_to_json(topo.parents)},\"children\":${links_vec_to_json(topo.children)},\"terminals\":${str_vec_to_json(topo.terminals)}}"
+}
+
+/// Validates a cyclic Graph definition (`entry`, `nodes`, `edges` with optional `routes`/`defaultTarget`).
+pub fn validate_graph(spec: std.json.Value) fails { Error } {
+    let .Some(nodes) = spec.get_view("nodes") else {
+        fail Error { message: "Invalid AUM Module: [A.graph.nodes] Graph must define 'nodes'." }
+    }
+    if !nodes.is_object() {
+        fail Error { message: "Invalid AUM Module: [A.graph.nodes] Graph must define 'nodes'." }
+    }
+    let entry = match spec.get_view("entry") {
+        .Some(v) => v.as_str() ?? ""
+        .None => ""
+    }
+    if entry.is_empty() || !json_object_has_key(nodes, entry) {
+        let shown = if entry.is_empty() { "(none)" } else { entry }
+        fail Error { message: "Invalid AUM Module: [A.graph.entry] Entry node '$shown' must exist in A.graph.nodes." }
+    }
+    if spec.get_view("edges") is .Some(edges) {
+        if edges.is_array() {
+            for i in 0u64..edges.len() {
+                let .Some(edge) = edges.at_view(i) else { continue }
+                let from = match edge.get_view("from") {
+                    .Some(v) => v.as_str() ?? ""
+                    .None => ""
+                }
+                if !json_object_has_key(nodes, from) {
+                    fail Error { message: "Invalid AUM Module: [A.graph.edges] Source node '$from' does not exist." }
+                }
+                if edge.get_view("to") is .Some(to_v) {
+                    if to_v.is_str() {
+                        let ts = to_v.as_str() ?? ""
+                        if ts != "__end__" && !json_object_has_key(nodes, ts) {
+                            fail Error { message: "Invalid AUM Module: [A.graph.edges] Target node '$ts' does not exist." }
+                        }
+                    }
+                }
+                if edge.get_view("defaultTarget") is .Some(def_v) {
+                    if def_v.is_str() {
+                        let ds = def_v.as_str() ?? ""
+                        if ds != "__end__" && !json_object_has_key(nodes, ds) {
+                            fail Error { message: "Invalid AUM Module: [A.graph.edges] Default target '$ds' does not exist." }
+                        }
+                    }
+                }
+                if edge.get_view("routes") is .Some(routes) {
+                    match routes {
+                        .Object { keys, values } => {
+                            for j in 0u64..keys.len() {
+                                let rk = keys[j]
+                                let ts = values[j].as_str() ?? ""
+                                if ts != "__end__" && !json_object_has_key(nodes, ts) {
+                                    fail Error { message: "Invalid AUM Module: [A.graph.edges] Route '$rk' -> '$ts' does not exist." }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}

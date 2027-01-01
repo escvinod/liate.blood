@@ -1,0 +1,140 @@
+/// `liate.aum`: Multi-agent `liate.json` project deploy manifest parser & validator
+/// (`{ "name": "...", "agents": [{ "id", "path", "triggers"? }], "env"?: [...], "previews"?: bool }`).
+namespace liate.aum
+
+/// One deployed agent entry declared inside root `liate.json`.
+@derive(Eq, Show)
+pub struct ProjectAgentEntry {
+    pub id: str
+    pub path: str
+    pub triggers: Vec<str> = []
+}
+
+/// Parsed root `liate.json` Git-native deploy manifest.
+@derive(Eq, Show)
+pub struct ProjectManifest {
+    pub name: str
+    pub agents: Vec<ProjectAgentEntry> = []
+    pub env_keys: Vec<str> = []
+    pub previews: bool = true
+}
+
+priv fn read_proj_str(obj: std.json.Value, key: str) -> str {
+    let .Some(v) = obj.get_view(key) else { return "" }
+    match v.as_str() {
+        .Some(s) => s.trim()
+        .None => ""
+    }
+}
+
+priv fn read_str_list(obj: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(arr) = obj.get_view(key) else { return out }
+    if !arr.is_array() { return out }
+    for i in 0u64..arr.len() {
+        let .Some(item) = arr.at_view(i) else { continue }
+        if item.is_str() {
+            let s = (item.as_str() ?? "").trim()
+            if !s.is_empty() {
+                out.push(s)
+            }
+        }
+    }
+    out
+}
+
+/// Returns `true` if a JSON object looks like a root `liate.json` multi-agent deploy config.
+pub fn is_project_manifest(val: std.json.Value) -> bool {
+    val.is_object() && val.get_view("agents") is .Some(a) && a.is_array()
+}
+
+priv fn path_escapes_root(p: str) -> bool {
+    let norm = p.trim().replace("\\", "/")
+    if norm.starts_with("/") || norm.contains(":") {
+        return true
+    }
+    for seg in norm.split("/") {
+        if seg == ".." {
+            return true
+        }
+    }
+    false
+}
+
+/// Parses and validates a root `liate.json` multi-agent deploy manifest.
+pub fn parse_project_str(input: str) -> ProjectManifest fails { Error } {
+    let val = std.json.Value.parse(input) catch {
+        std.json.Bad { .. } => fail Error { message: "Invalid liate.json: failed to parse JSON." }
+    }
+    if !val.is_object() {
+        fail Error { message: "Invalid liate.json: root must be a JSON object." }
+    }
+    let name = read_proj_str(val, "name")
+    if name.is_empty() {
+        fail Error { message: "Invalid liate.json: missing required 'name'." }
+    }
+    let .Some(arr) = val.get_view("agents") else {
+        fail Error { message: "Invalid liate.json: missing required 'agents' array." }
+    }
+    if !arr.is_array() || arr.len() == 0 {
+        fail Error { message: "Invalid liate.json: 'agents' must be a non-empty array." }
+    }
+    let agents: Vec<ProjectAgentEntry> = []
+    for i in 0u64..arr.len() {
+        let .Some(item) = arr.at_view(i) else { continue }
+        let id = read_proj_str(item, "id")
+        let p = read_proj_str(item, "path")
+        if id.is_empty() || p.is_empty() {
+            fail Error { message: "Invalid liate.json: each agent entry requires 'id' and 'path'." }
+        }
+        if path_escapes_root(p) {
+            fail Error { message: "Invalid liate.json: agent path '$p' must not escape repo root." }
+        }
+        let triggers = read_str_list(item, "triggers")
+        if triggers.is_empty() {
+            triggers.push("http")
+        }
+        agents.push(ProjectAgentEntry { id, path: p, triggers })
+    }
+    let env_keys = read_str_list(val, "env")
+    let previews = match val.get_view("previews") {
+        .Some(v) => v.as_bool() ?? true
+        .None => true
+    }
+    ProjectManifest { name, agents, env_keys, previews }
+}
+
+/// Finds an agent entry by `id` inside a parsed `ProjectManifest`.
+pub fn ProjectManifest.find_agent(m: ProjectManifest, id: str) -> Option<ProjectAgentEntry> {
+    for a in m.agents {
+        if a.id == id {
+            return .Some(a.clone())
+        }
+    }
+    .None
+}
+
+/// Encodes a validated `ProjectManifest` as compact JSON.
+pub fn project_to_json(m: ProjectManifest) -> str {
+    let agents_json = "["
+    for i in 0u64..m.agents.len() {
+        if i > 0 { agents_json = "$agents_json," }
+        let a = m.agents[i]
+        let tr = "["
+        for j in 0u64..a.triggers.len() {
+            if j > 0 { tr = "$tr," }
+            tr = "$tr${std.json.encode<str>(a.triggers[j])}"
+        }
+        tr = "$tr]"
+        agents_json = "$agents_json{\"id\":${std.json.encode<str>(a.id)},\"path\":${std.json.encode<str>(a.path)},\"triggers\":$tr}"
+    }
+    agents_json = "$agents_json]"
+    let env_json = "["
+    for i in 0u64..m.env_keys.len() {
+        if i > 0 { env_json = "$env_json," }
+        env_json = "$env_json${std.json.encode<str>(m.env_keys[i])}"
+    }
+    env_json = "$env_json]"
+    let prev = if m.previews { "true" } else { "false" }
+    "{\"name\":${std.json.encode<str>(m.name)},\"agents\":$agents_json,\"env\":$env_json,\"previews\":$prev}"
+}

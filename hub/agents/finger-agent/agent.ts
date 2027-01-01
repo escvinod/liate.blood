@@ -14,8 +14,7 @@ const FINGER_MCP_SCRIPT = resolve(HERE, "finger_mcp.py");
  */
 export class FingerAgent extends liate {
   llm = {
-    default: "cloudflare/@cf/zai-org/glm-4.7-flash",
-    reason: "cloudflare/@cf/google/gemma-4-26b-a4b-it",
+    default: "sarvam/sarvam-105b",
   };
 
   integration = {
@@ -43,8 +42,8 @@ export class FingerAgent extends liate {
   };
 
   environment = {
-    CLOUDFLARE_ACCOUNT_ID: "$CLOUDFLARE_ACCOUNT_ID",
-    CLOUDFLARE_API_TOKEN: "$CLOUDFLARE_API_TOKEN",
+    "SARVAM_API_KEY": "$SARVAM_API_KEY"
+
   };
 }
 

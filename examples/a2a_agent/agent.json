@@ -1,0 +1,22 @@
+{
+  "specVersion": "1.0",
+  "llm": {
+    "fast": "cloudflare/auto",
+    "default": "cloudflare/auto"
+  },
+  "integration": {
+    "memory": "sessions/heart"
+  },
+  "agent": {
+    "name": "heart",
+    "version": "0.6.1",
+    "intent": "You are a concise headless AI agent running on LIATE. Reply in one short sentence.",
+    "maxSteps": 4,
+    "strategy": "react"
+  },
+  "tools": [],
+  "environment": {
+    "target": "cloudflare-workers",
+    "CLOUDFLARE_API_TOKEN": "$CLOUDFLARE_API_TOKEN"
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "specVersion": "1.0",
+  "llm": {
+    "fast": "cloudflare/auto",
+    "default": "sarvam/sarvam-105b"
+  },
+  "integration": {
+    "memory": "sessions/bench"
+  },
+  "agent": {
+    "name": "bench-agent",
+    "version": "0.6.1",
+    "intent": "Benchmark fixture for LIATE AUM v1.0 validation.",
+    "maxSteps": 6,
+    "strategy": "react",
+    "dag": {
+      "nodes": {
+        "fetch": {},
+        "parse": {
+          "dependsOn": [
+            "fetch"
+          ]
+        },
+        "lint": {
+          "dependsOn": [
+            "fetch"
+          ]
+        },
+        "report": {
+          "dependsOn": [
+            "parse",
+            "lint"
+          ]
+        }
+      }
+    }
+  },
+  "tools": {
+    "mail": {
+      "url": "https://mcp.agentmail.to/mcp",
+      "tools": [
+        "*"
+      ]
+    }
+  },
+  "environment": {
+    "target": "cloudflare-workers",
+    "SARVAM_API_KEY": "$SARVAM_API_KEY"
+  }
+}

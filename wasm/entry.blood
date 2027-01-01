@@ -1,0 +1,200 @@
+/// Freestanding `wasm32-unknown-unknown` exports for the Cloudflare Workers & Studio bridge.
+/// Zero host imports, zero TLS, zero `unsafe` — delegates directly to `liate.*`.
+namespace liate.wasm
+
+priv const TAG_LIAT: u32 = 0x4C49_4154
+
+priv fn copy_to_out(text: str, mut out: [u8]) -> u32 {
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > out.len() {
+        return 0
+    }
+    for i in 0u64..bytes.len() {
+        out[i] = bytes[i]
+    }
+    bytes.len().to_u32()
+}
+
+/// Checks an input payload through `liate.agent.Guardrails`.
+/// Returns: 0 = allowed, 1 = invalid UTF-8, 2 = secret blocked, 3 = length limit exceeded.
+@export("liate_check_input")
+pub fn check_input(data: [u8], max_chars: u32) -> u32 {
+    let .Ok(text) = try std.text.from_utf8_slice(data) else { return 1 }
+    let g = liate.agent.Guardrails.new()
+        .on_input(.BlockSecrets)
+        .on_input(.MaxChars { limit: max_chars.to_u64() })
+    match g.check_input(text) {
+        .Allowed { .. } => 0
+        .Blocked { reason } => {
+            if reason.contains("secret") { 2 } else { 3 }
+        }
+    }
+}
+
+/// Checks whether a tool transport is allowed on Cloudflare Workers.
+/// `transport_tag`: 0 = Builtin, 1 = McpStdio, 2 = McpHttp, 3 = WorkerBinding.
+/// Returns: 0 = allowed, 1 = invalid UTF-8, 2 = unsupported on Cloudflare Workers.
+@export("liate_check_tool_cf")
+pub fn check_tool_cf(data: [u8], transport_tag: u32) -> u32 {
+    let .Ok(name) = try std.text.from_utf8_slice(data) else { return 1 }
+    let transport: liate.tools.Transport = match transport_tag {
+        0 => .Builtin
+        1 => .McpStdio
+        2 => .McpHttp
+        _ => .WorkerBinding
+    }
+    let spec = liate.tools.ToolSpec { name, transport }
+    let .Ok(()) = try liate.tools.check_target_compatible(spec, .CloudflareWorker) else { return 2 }
+    0
+}
+
+/// Verifies the built-in bounded 3-node graph (`plan -> research <-> review -> END`).
+/// Returns `0` when `CLEAN`, otherwise the number of issues found.
+@export("liate_verify_demo")
+pub fn verify_demo() -> u32 {
+    let g = liate.agent.Graph.new("plan")
+        .step("plan", "fast", "research")
+        .step("research", "strong", "review")
+        .add_node(liate.agent.NodeSpec {
+            id: "review",
+            model: "fast",
+            tools: [],
+            edges: [
+                liate.agent.Edge { label: "pass", target: "END" },
+                liate.agent.Edge { label: "retry", target: "research" },
+            ],
+            max_visits: 2,
+        })
+    g.verify().issues.len().to_u32()
+}
+
+/// Parses & normalizes a 5-layer LIATE AUM JSON spec into canonical `L`/`I`/`A`/`T`/`E` JSON.
+/// Writes `{ "error": "..." }` on validation failure. Returns bytes written (0 on overflow/invalid UTF-8).
+@export("liate_aum_parse")
+pub fn aum_parse(input: [u8], mut out: [u8]) -> u32 {
+    let .Ok(text) = try std.text.from_utf8_slice(input) else { return 0 }
+    let json = match try liate.aum.parse_module_str(text) {
+        .Ok(m) => liate.aum.module_to_json(m)
+        .Err(e) => "{\"error\":${std.json.encode<str>(e.message)}}"
+    }
+    copy_to_out(json, mut out)
+}
+
+/// Validates an acyclic DAG JSON object and returns Kahn `order`, parallel `waves`, `parents`, `children`, `terminals`.
+@export("liate_aum_validate_dag")
+pub fn aum_validate_dag(input: [u8], mut out: [u8]) -> u32 {
+    let .Ok(text) = try std.text.from_utf8_slice(input) else { return 0 }
+    let parsed = std.json.Value.parse(text) catch {
+        std.json.Bad { .. } => return copy_to_out("{\"error\":\"invalid JSON\"}", mut out)
+    }
+    let json = match try liate.aum.validate_dag(parsed) {
+        .Ok(topo) => liate.aum.topology_to_json(topo)
+        .Err(e) => "{\"error\":${std.json.encode<str>(e.message)}}"
+    }
+    copy_to_out(json, mut out)
+}
+
+/// Redacts `Bearer` tokens, known API key prefixes, and sensitive JSON keys from input text/JSON.
+@export("liate_om_redact")
+pub fn om_redact(input: [u8], mut out: [u8]) -> u32 {
+    let .Ok(text) = try std.text.from_utf8_slice(input) else { return 0 }
+    let trimmed = text.trim()
+    let result = if trimmed.starts_with("{") || trimmed.starts_with("[") {
+        let parsed = std.json.Value.parse(trimmed) catch {
+            std.json.Bad { .. } => return copy_to_out(liate.om.redact_string(text, []), mut out)
+        }
+        liate.om.redact_json_value(parsed, [])
+    } else {
+        liate.om.redact_string(text, [])
+    }
+    copy_to_out(result, mut out)
+}
+
+/// Extracts the first valid JSON object or array from raw LLM text or fenced markdown output.
+@export("liate_om_extract_json")
+pub fn om_extract_json(input: [u8], mut out: [u8]) -> u32 {
+    let .Ok(text) = try std.text.from_utf8_slice(input) else { return 0 }
+    let json = match try liate.om.extract_json_payload(text) {
+        .Ok(val) => val.encode()
+        .Err(e) => "{\"error\":${std.json.encode<str>(e.message)}}"
+    }
+    copy_to_out(json, mut out)
+}
+
+/// Parses & validates a root multi-agent `liate.json` deploy manifest.
+@export("liate_project_parse")
+pub fn project_parse(input: [u8], mut out: [u8]) -> u32 {
+    let .Ok(text) = try std.text.from_utf8_slice(input) else { return 0 }
+    let json = match try liate.aum.parse_project_str(text) {
+        .Ok(proj) => liate.aum.project_to_json(proj)
+        .Err(e) => "{\"error\":${std.json.encode<str>(e.message)}}"
+    }
+    copy_to_out(json, mut out)
+}
+
+/// Generates a Google A2A v1.0 Agent Card JSON document from `{ name, version?, description?, base_url? }`.
+@export("liate_a2a_card")
+pub fn a2a_card(input: [u8], mut out: [u8]) -> u32 {
+    let .Ok(text) = try std.text.from_utf8_slice(input) else { return 0 }
+    let parsed = std.json.Value.parse(text) catch {
+        std.json.Bad { .. } => return copy_to_out("{\"error\":\"invalid JSON\"}", mut out)
+    }
+    let name = match parsed.get_view("name") {
+        .Some(v) => v.as_str() ?? "liate-agent"
+        .None => "liate-agent"
+    }
+    let version = match parsed.get_view("version") {
+        .Some(v) => v.as_str() ?? "0.6.1"
+        .None => "0.6.1"
+    }
+    let description = match parsed.get_view("description") {
+        .Some(v) => v.as_str() ?? "A code-first AI agent studio written in Blood."
+        .None => "A code-first AI agent studio written in Blood."
+    }
+    let base_url = match parsed.get_view("base_url") {
+        .Some(v) => v.as_str() ?? "http://localhost:7071"
+        .None => "http://localhost:7071"
+    }
+    let skills: Vec<liate.agent.A2aSkill> = [
+        liate.agent.A2aSkill { id: name.clone(), name: name.clone(), description: description.clone() },
+    ]
+    let card = liate.agent.build_a2a_agent_card(liate.agent.A2aCardOptions {
+        name,
+        version,
+        description,
+        base_url,
+        skills,
+    })
+    copy_to_out(card, mut out)
+}
+
+/// Validates and parses an incoming Google A2A v1.0 JSON-RPC `message/send` or REST request.
+@export("liate_a2a_parse_request")
+pub fn a2a_parse_request(input: [u8], mut out: [u8]) -> u32 {
+    let .Ok(text) = try std.text.from_utf8_slice(input) else { return 0 }
+    let json = match try liate.agent.parse_a2a_request(text) {
+        .Ok(r) => "{\"rpc_id\":${std.json.encode<str>(r.rpc_id)},\"method\":${std.json.encode<str>(r.method)},\"message_id\":${std.json.encode<str>(r.message_id)},\"text\":${std.json.encode<str>(r.text)}}"
+        .Err(e) => "{\"error\":${std.json.encode<str>(e.message)}}"
+    }
+    copy_to_out(json, mut out)
+}
+
+/// Keep-alive anchor so the cdylib retains all exported kernels.
+@export("liate_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == TAG_LIAT {
+        let one: [u8; 1] = [0]
+        let buf: [u8; 1] = [0]
+        let _ = check_input(one, 1024)
+        let _ = check_tool_cf(one, 0)
+        let _ = verify_demo()
+        let _ = aum_parse(one, mut buf)
+        let _ = aum_validate_dag(one, mut buf)
+        let _ = om_redact(one, mut buf)
+        let _ = om_extract_json(one, mut buf)
+        let _ = project_parse(one, mut buf)
+        let _ = a2a_card(one, mut buf)
+        let _ = a2a_parse_request(one, mut buf)
+    }
+    TAG_LIAT
+}

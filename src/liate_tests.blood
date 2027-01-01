@@ -1,0 +1,276 @@
+/// End-to-end tests covering liate's 5-layer LIATE architecture:
+/// `llm` -> `integration` -> `agent` -> `tools` -> `environment`.
+namespace liate.tests
+
+test "llm validates config and enforces budgets" {
+    let l = liate.llm.Spec.new()
+        .with_budget(2, 100)
+        .with_model(liate.llm.ModelSpec {
+            alias: "fast",
+            provider: .Mock,
+            model: "mock-1",
+        })
+    let .Ok(()) = try l.validate() else { assert false }
+    assert l.find_model("fast") is .Some(_)
+    assert l.find_model("missing") is .None
+
+    let u = liate.llm.Usage {}
+    let .Ok(()) = try u.record(40, l.budget) else { assert false }
+    let .Ok(()) = try u.record(50, l.budget) else { assert false }
+    assert u.steps == 2 && u.tokens == 90
+    let .Err(err) = try u.record(5, l.budget) else { assert false }
+    assert err.kind is .BudgetExceeded
+}
+
+test "integration declares memory, knowledge, context, and pure null layers" {
+    let stack = liate.integration.Integrations.new()
+        .memory("chat-history", "session")
+        .knowledge("docs", "docs/")
+        .context("instructions", "instructions.md")
+    assert stack.sources.len() == 3
+
+    provide { liate.integration.MemoryStore.Null, liate.integration.KnowledgeSource.Null } {
+        liate.integration.MemoryStore.save("k", "v")
+        assert liate.integration.MemoryStore.load("k") is .None
+        assert liate.integration.KnowledgeSource.retrieve("q").is_empty()
+    }
+}
+
+test "agent validates identity, version, guardrails, and linear approvals" {
+    let g = liate.agent.Guardrails.new()
+        .on_input(.BlockSecrets)
+        .on_input(.MaxChars { limit: 32 })
+        .on_output(.RedactEmailHint)
+        .approve_tool("files.write", .Human)
+
+    assert g.check_input("hello world") is .Allowed { .. }
+    assert g.check_input("token sk-12345") is .Blocked { .. }
+    assert g.check_input("token am_us_inbox_12345") is .Blocked { .. }
+    assert g.check_input("012345678901234567890123456789012345") is .Blocked { .. }
+    assert g.check_output("mail me at a@b.com") is .Allowed { text } && text == "mail me at a[at]b.com"
+    assert g.needs_approval("files.write")
+    assert !g.needs_approval("files.read")
+
+    let a = liate.agent.Agent.new("repo-analyst")
+        .with_version("0.2.0")
+        .with_instructions("instructions.md")
+        .with_guardrails(g)
+        .with_graph(liate.agent.Graph.new("plan").step("plan", "fast", "END"))
+    let .Ok(()) = try a.validate() else { assert false }
+    assert a.version == "0.2.0"
+
+    // Single-use linear token must be consumed exactly once.
+    let tok = liate.agent.ApprovalToken.issue("files.write", 7)
+    assert liate.agent.ApprovalToken.consume(move tok, "files.write", 7)
+}
+
+test "agent graph verifies clean bounded graph and emits Mermaid stateDiagram-v2" {
+    let g = liate.agent.Graph.new("plan")
+        .step("plan", "fast", "research")
+        .step("research", "strong", "review")
+        .add_node(liate.agent.NodeSpec {
+            id: "review",
+            model: "fast",
+            tools: [],
+            edges: [
+                liate.agent.Edge { label: "pass", target: "END" },
+                liate.agent.Edge { label: "retry", target: "research" },
+            ],
+            max_visits: 2,
+        })
+
+    let report = g.verify()
+    assert report.is_clean()
+    let diagram = g.to_mermaid()
+    assert diagram.starts_with("stateDiagram-v2")
+    assert diagram.contains("review --> [*] : pass")
+    assert diagram.contains("review --> research : retry")
+}
+
+test "agent graph catches unreachable node, missing target, and unbounded cycle" {
+    let bad = liate.agent.Graph.new("start")
+        .step("start", "fast", "ghost")
+        .step("orphan", "fast", "END")
+        .add_node(liate.agent.NodeSpec {
+            id: "spin",
+            model: "fast",
+            edges: [liate.agent.Edge { label: "again", target: "spin" }],
+            max_visits: 1,
+        })
+
+    let report = bad.verify()
+    assert !report.is_clean()
+    let has_missing = false
+    let has_unreachable = false
+    let has_cycle = false
+    for issue in report.issues {
+        if issue.kind is .UnknownTarget { has_missing = true }
+        if issue.kind is .UnreachableNode && issue.node == "orphan" { has_unreachable = true }
+        if issue.kind is .UnboundedCycle && issue.node == "spin" { has_cycle = true }
+    }
+    assert has_missing && has_unreachable && has_cycle
+}
+
+test "tools enforce per-node grants and reject stdio MCP on Cloudflare Workers" {
+    let reg = liate.tools.Registry.new()
+        .mcp_stdio("files", "npx", ["-y", "@modelcontextprotocol/server-filesystem", "./"])
+        .add_mcp_http("exa", "https://mcp.exa.ai")
+        .add_worker_binding("ai", "AI")
+
+    let .Ok(()) = try liate.tools.authorize(reg, ["files.*"], "files.read", .Native) else { assert false }
+    let .Err(denied) = try liate.tools.authorize(reg, ["exa.*"], "files.read", .Native) else { assert false }
+    assert denied.kind is .DeniedByGrant
+
+    let .Err(edge_err) = try liate.tools.authorize(reg, ["files.*"], "files.read", .CloudflareWorker) else { assert false }
+    assert edge_err.kind is .UnsupportedOnTarget
+
+    let .Ok(()) = try liate.tools.authorize(reg, ["exa", "ai"], "exa", .CloudflareWorker) else { assert false }
+}
+
+test "environment enforces sandbox allowlists and JSONL trace round-trip" {
+    let env = liate.environment.Environment.sandbox()
+        .allow_read("./src")
+        .allow_write("./out")
+        .allow_host("api.openai.com")
+
+    assert env.can_read("./src/main.blood")
+    assert !env.can_read("./src/../secret.env")
+    assert !env.can_read("./etc/passwd")
+    assert env.can_write("./out/report.md")
+    assert !env.can_write("./src/main.blood")
+    assert env.can_connect("api.openai.com")
+    assert !env.can_connect("evil.example")
+
+    let cf = liate.environment.Environment.cloudflare()
+    assert !cf.can_read("./src/main.blood")
+    assert !cf.can_write("./out/report.md")
+
+    let step = liate.environment.TraceStep {
+        step: 1,
+        node: "plan",
+        model: "fast",
+        tokens: 120,
+        outcome: "next",
+    }
+    let line = step.to_jsonl()
+    let .Ok(decoded) = try liate.environment.TraceStep.from_jsonl(line) else { assert false }
+    assert decoded == step
+}
+
+test "sarvam v2 helper encodes request and parses chat reply" {
+    let spec = liate.llm.ModelSpec.sarvam("primary", liate.llm.MODEL_AUTO)
+    assert spec.provider is .Sarvam
+    assert spec.base_url == "https://api.sarvam.ai/v2"
+    assert spec.api_key_env == "SARVAM_API_KEY"
+    assert spec.model == "auto"
+
+    let req = liate.llm.ChatRequest {
+        model: "test-model",
+        messages: [
+            liate.llm.ChatMessage { role: "system", content: "Be concise." },
+            liate.llm.ChatMessage { role: "user", content: "Say ok" },
+        ],
+    }
+    let json = req.to_json()
+    assert json.contains("test-model")
+    assert json.contains("Say ok")
+
+    let sample = r#"{"choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"total_tokens":42}}"#
+    let .Ok(reply) = try liate.llm.parse_sarvam_v2_reply(sample) else { assert false }
+    assert reply.content == "ok"
+    assert reply.total_tokens == 42
+}
+
+test "cloudflare workers ai helper configures template url and env token" {
+    let spec = liate.llm.ModelSpec.cloudflare("edge", liate.llm.MODEL_AUTO)
+    assert spec.provider is .WorkersAi
+    assert spec.model == "auto"
+    assert spec.api_key_env == "CLOUDFLARE_API_TOKEN"
+    assert spec.base_url.contains("api.cloudflare.com")
+    assert spec.base_url.contains("CLOUDFLARE_ACCOUNT_ID")
+}
+
+test "react loop detects direct repeat, ping-pong, and formats recovery observation" {
+    let ok_seq: Vec<liate.agent.ActionSignature> = [
+        liate.agent.ActionSignature { tool: "time.get_current_time", args_json: r#"{"tz":"UTC"}"# },
+        liate.agent.ActionSignature { tool: "time.convert_time", args_json: r#"{"to":"IST"}"# },
+    ]
+    assert !liate.agent.is_react_looping(ok_seq.view_of())
+
+    let repeat_seq: Vec<liate.agent.ActionSignature> = [
+        liate.agent.ActionSignature { tool: "time.get_current_time", args_json: r#"{"tz":"UTC"}"# },
+        liate.agent.ActionSignature { tool: "time.get_current_time", args_json: r#"{"tz":"UTC"}"# },
+    ]
+    assert liate.agent.is_react_looping(repeat_seq.view_of())
+
+    let ping_pong: Vec<liate.agent.ActionSignature> = [
+        liate.agent.ActionSignature { tool: "a", args_json: "{}" },
+        liate.agent.ActionSignature { tool: "b", args_json: "{}" },
+        liate.agent.ActionSignature { tool: "a", args_json: "{}" },
+        liate.agent.ActionSignature { tool: "b", args_json: "{}" },
+    ]
+    assert liate.agent.is_react_looping(ping_pong.view_of())
+
+    let obs = liate.agent.format_error_observation("time.convert_time", "bad timezone")
+    assert obs.contains("time.convert_time")
+    assert obs.contains("bad timezone")
+}
+
+test "pure capability services execute react node with zero host side effects" {
+    let node = liate.agent.NodeSpec {
+        id: "ask_time",
+        model: "primary",
+        tools: ["time.*"],
+        edges: [liate.agent.Edge { label: "done", target: "END" }],
+        max_visits: 1,
+    }
+    let g = liate.agent.Guardrails.new()
+        .on_input(.BlockSecrets)
+        .on_output(.RedactEmailHint)
+    let reg = liate.tools.Registry.new()
+        .mcp_stdio("time", "uvx", ["mcp-server-time"])
+    let budget = liate.llm.Budget { max_steps: 4, max_tokens: 1_000 }
+    let cfg = liate.agent.ReactConfig { max_iterations: 4 }
+
+    provide { liate.llm.Llm.Echo, liate.tools.ToolHost.Mock, liate.environment.TraceLog.Null } {
+        let .Ok(out) = try liate.agent.run_react_node(node, g, reg, .Native, budget, cfg, "mail a@b.com") else { assert false }
+        assert out.text == "[primary] mail a[at]b.com"
+        assert out.steps == 1 && out.tokens == 12
+
+        // Guardrail blocks secrets before calling Llm.
+        let .Err(blocked) = try liate.agent.run_react_node(node, g, reg, .Native, budget, cfg, "leak sk-secret") else { assert false }
+        assert blocked.kind is .BlockedByGuardrail
+    }
+}
+
+test "pure capability services halt loops and enforce approval hard stops" {
+    let node = liate.agent.NodeSpec {
+        id: "ask_time",
+        model: "primary",
+        tools: ["time.*"],
+        edges: [liate.agent.Edge { label: "done", target: "END" }],
+        max_visits: 1,
+    }
+    let g_plain = liate.agent.Guardrails.new()
+    let g_approve = liate.agent.Guardrails.new()
+        .approve_tool("time.get_current_time", .Human)
+    let reg = liate.tools.Registry.new()
+        .mcp_stdio("time", "uvx", ["mcp-server-time"])
+    let budget = liate.llm.Budget { max_steps: 6, max_tokens: 1_000 }
+    let cfg = liate.agent.ReactConfig { max_iterations: 5 }
+
+    provide { liate.llm.Llm.Looping, liate.tools.ToolHost.Mock, liate.environment.TraceLog.Null } {
+        let .Err(loop_err) = try liate.agent.run_react_node(node, g_plain, reg, .Native, budget, cfg, "time?") else { assert false }
+        assert loop_err.kind is .LoopDetected
+
+        // Human approval stops immediately before executing ToolHost.
+        let .Err(approval_err) = try liate.agent.run_react_node(node, g_approve, reg, .Native, budget, cfg, "time?") else { assert false }
+        assert approval_err.kind is .ApprovalRequired
+    }
+
+    // ToolHost.DenyAll recovers into an observation instead of aborting on step 1, then loop guard halts step 2.
+    provide { liate.llm.Llm.Looping, liate.tools.ToolHost.DenyAll, liate.environment.TraceLog.Null } {
+        let .Err(loop_after_recover) = try liate.agent.run_react_node(node, g_plain, reg, .Native, budget, cfg, "time?") else { assert false }
+        assert loop_after_recover.kind is .LoopDetected
+    }
+}
