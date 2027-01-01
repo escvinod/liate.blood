@@ -71,6 +71,7 @@ const TREE_ICON_MAP: Record<NonNullable<AgentTreeNode['iconKey']>, typeof File02
 type SidebarMode = 'agents' | 'engine' | 'history';
 type AgentsSectionId =
   | 'collections'
+  | 'hub'
   | 'environments'
   | 'documents'
   | 'specs'
@@ -81,6 +82,7 @@ type EngineSectionId = 'mock-servers' | 'monitors' | 'webhooks' | 'deployed-flow
 
 const DEFAULT_AGENTS_ORDER: AgentsSectionId[] = [
   'collections',
+  'hub',
   'environments',
   'documents',
   'specs',
@@ -197,11 +199,12 @@ const SectionHeader: React.FC<{
 const SortableSection: React.FC<{
   id: string;
   title: string;
+  count?: number;
   expanded: boolean;
   onToggle: () => void;
   onCreate?: () => void;
   children: React.ReactNode;
-}> = ({ id, title, expanded, onToggle, onCreate, children }) => {
+}> = ({ id, title, count, expanded, onToggle, onCreate, children }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id,
   });
@@ -224,6 +227,7 @@ const SortableSection: React.FC<{
     >
       <SectionHeader
         title={title}
+        count={count}
         expanded={expanded}
         onToggle={onToggle}
         onCreate={onCreate}
@@ -296,6 +300,7 @@ export const CollectionTree: React.FC = () => {
   // Section expansion states (first section open by default; collapsed sections dock cleanly at bottom)
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({
     collections: true,
+    hub: false,
     environments: false,
     documents: false,
     specs: false,
@@ -309,6 +314,7 @@ export const CollectionTree: React.FC = () => {
   });
 
   const [myCollectionOpen, setMyCollectionOpen] = useState(false);
+  const [diskHubAgents, setDiskHubAgents] = useState<AgentSpec[]>([]);
   const [expandedAgentIds, setExpandedAgentIds] = useState<Record<string, boolean>>({});
   const [specRootOpen, setSpecRootOpen] = useState(false);
   const [collapsedDays, setCollapsedDays] = useState<Record<string, boolean>>({});
@@ -349,6 +355,36 @@ export const CollectionTree: React.FC = () => {
 
   const toggleSection = (id: string) =>
     setExpandedMap((prev) => ({ ...prev, [id]: !prev[id] }));
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/hub/agents')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: { ok?: boolean; agents?: Array<{ slug: string; name: string; manifest: Record<string, unknown> }> } | null) => {
+        if (cancelled || !json?.ok || !Array.isArray(json.agents)) return;
+        const parsed: AgentSpec[] = [];
+        for (const item of json.agents) {
+          try {
+            const spec = parseLiateJson(JSON.stringify(item.manifest), `${item.slug}/liate.json`);
+            parsed.push({
+              ...spec,
+              id: `runtime-${item.slug}`,
+              name: item.name || spec.name || item.slug,
+              sourceSlug: item.slug,
+            });
+          } catch {
+            // Skip entries that fail normalization
+          }
+        }
+        setDiskHubAgents(parsed);
+      })
+      .catch(() => {
+        // Offline or edge mode without /api/hub/agents
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -442,6 +478,27 @@ export const CollectionTree: React.FC = () => {
         a.method.toLowerCase().includes(q)
     );
   }, [agents, userAgents, q]);
+
+  const hubAgents = useMemo(() => {
+    const byKey = new Map<string, AgentSpec>();
+    for (const a of diskHubAgents) {
+      const key = (a.sourceSlug || a.name || a.id.replace(/^runtime-/, '')).trim().toLowerCase();
+      byKey.set(key, a);
+    }
+    for (const a of agents) {
+      if (!a.id.startsWith('runtime-')) continue;
+      const key = (a.sourceSlug || a.name || a.id.slice('runtime-'.length)).trim().toLowerCase();
+      byKey.set(key, a);
+    }
+    const list = Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name));
+    if (!q) return list;
+    return list.filter(
+      (a) =>
+        a.name.toLowerCase().includes(q) ||
+        (a.sourceSlug || '').toLowerCase().includes(q) ||
+        a.endpoint.toLowerCase().includes(q)
+    );
+  }, [diskHubAgents, agents, q]);
 
   const collectionTreeData = useMemo<CollectionTreeNode[]>(
     () => [
@@ -704,6 +761,34 @@ export const CollectionTree: React.FC = () => {
           </div>
         );
 
+      case 'hub':
+        return (
+          <div className="px-2 space-y-0.5 pb-1">
+            {hubAgents.length > 0 ? (
+              hubAgents.map((agent) => (
+                <CollectionItem
+                  key={agent.id}
+                  agent={agent}
+                  isActive={agent.id === activeTabId}
+                  onSelect={() => {
+                    openTab(agent);
+                    const slug =
+                      agent.sourceSlug ||
+                      (agent.id.startsWith('runtime-')
+                        ? agent.id.slice('runtime-'.length)
+                        : '');
+                    if (slug) void hydrateAgentManifest(agent.id, slug);
+                  }}
+                />
+              ))
+            ) : (
+              <p className="px-2.5 py-1.5 text-[11px] text-text-secondary/70">
+                No hub agents found
+              </p>
+            )}
+          </div>
+        );
+
       case 'environments':
         return (
           <div className="space-y-px px-2 pb-1">
@@ -790,6 +875,7 @@ export const CollectionTree: React.FC = () => {
 
   const AGENTS_TITLES: Record<AgentsSectionId, string> = {
     collections: 'Collections',
+    hub: 'Hub',
     environments: 'Environments',
     documents: 'Knowledge',
     specs: 'Workflows',
@@ -810,7 +896,7 @@ export const CollectionTree: React.FC = () => {
       return (
         <div className="px-3.5 pb-1.5 pt-0.5 text-[10.5px] space-y-1">
           <div className="flex items-center justify-between text-text-secondary">
-            <span className="font-mono text-[10.5px]">liate.cpp :7071</span>
+            <span className="font-mono text-[10.5px]">liate.blood :7071</span>
             <span
               className={`px-1.5 py-px rounded text-[8.5px] font-mono ${
                 runtimeStatus.connected ? 'bg-[#EDEDED] text-[#141414]' : 'bg-element text-text-secondary'
@@ -1034,6 +1120,7 @@ export const CollectionTree: React.FC = () => {
                   key={secId}
                   id={secId}
                   title={AGENTS_TITLES[secId]}
+                  count={secId === 'hub' ? hubAgents.length : undefined}
                   expanded={!!expandedMap[secId]}
                   onToggle={() => toggleSection(secId)}
                   onCreate={
@@ -1045,7 +1132,7 @@ export const CollectionTree: React.FC = () => {
                       ? () => openProtocolTab('dataset')
                       : secId === 'toolsets'
                       ? () => openConfigSection('mcp')
-                      : secId === 'environments'
+                      : secId === 'environments' || secId === 'hub'
                       ? undefined
                       : handleCreateClassAgent
                   }

@@ -83,6 +83,7 @@ export interface AgentBindingPatch {
 
 export type SidebarPanelId =
   | 'collections'
+  | 'hub'
   | 'environments'
   | 'specs'
   | 'datasets'
@@ -95,6 +96,7 @@ export type SidebarPanelId =
 
 export const DEFAULT_VISIBLE_PANELS: Record<SidebarPanelId, boolean> = {
   collections: true,
+  hub: true,
   environments: true,
   specs: true,
   datasets: true,
