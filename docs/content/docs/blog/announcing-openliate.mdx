@@ -1,0 +1,45 @@
+---
+title: Announcing Liate — Open Source Platform for Headless AI Agents.
+description: Introducing Liate (LOOA) from OpenLiate — Open Source Platform for Headless AI Agents across L·I·A·T·E on any cloud.
+date: "2026-11-15"
+tags: ["Announcement", "Architecture", "Sarvam AI"]
+authors: ["liate", "sarvam"]
+---
+
+We are thrilled to announce **Liate** (**`LOOA`**, by **OpenLiate**) — the **Open Source Platform for Headless AI Agents**, powered by our 5-Layer Architecture (`AUM` & `OM` runtime). **1 Class = 1 AI Agent · Bring Any Framework, Any Cloud.**
+
+## Why Liate?
+
+Modern AI applications have outgrown tangled prompt wrappers and locked-in frameworks. Production agents require clear structure, strict secret isolation, sandboxed execution, and portable integrations.
+
+In Liate, **integrate your AI agent by parts**: **Class is an Agent, and Agent is an API**. Bring your own framework or build natively across five clean layers (`llm`, `integration`, `agent`, `tools`, `environment`) and run anywhere via CLI, HTTP/SSE, A2A, or Edge WASM.
+
+```json title="agent.json"
+{
+  "llm": "sarvam/sarvam-105b",
+  "integration": { "memory": "sqlite://.liate/sessions.db" },
+  "agent": { "name": "research_agent", "maxSteps": 10 },
+  "tools": {
+    "fetch": { "command": "uvx", "args": ["mcp-server-fetch"], "tools": ["*"] }
+  },
+  "environment": { "SARVAM_API_KEY": "$SARVAM_API_KEY" }
+}
+```
+
+## Selected for Sarvam AI Startup Program 2026
+
+OpenLiate has been selected for India's **Sarvam AI Startup Program 2026**. Through this partnership, Liate natively integrates Indic language and speech models:
+
+- **Sarvam 105B**: High-reasoning enterprise agentic decision-making.
+- **Sarvam 2B**: Compact edge agent execution.
+- **Saaras Voice & Bulbul TTS**: Full multimodal voice-to-voice agent loops across 22+ Indian languages.
+
+## Getting Started
+
+You can run your first autonomous agent in seconds with Bun or Node:
+
+```bash
+bunx @openliate/liate run agent.json
+```
+
+Explore our [Runtime Documentation](/introduction) or dive into the [Agent Unified Module (AUM)](/runtime/module).

@@ -1,0 +1,96 @@
+---
+title: "Introduction"
+description: "LOOA (Liate Object-Oriented Agents) — Open Source Platform for Headless AI Agents across L·I·A·T·E (OO Agents / OOP Agents) · Bring Any Framework, Any Cloud."
+icon: "sparkles"
+---
+
+## Welcome to Liate
+
+<Note>
+**#1 Selected for Sarvam AI Startup Program 2026** 🇮🇳 — Indic AI Infrastructure  
+**#2 Selected for Exa.ai Startup Program** — Neural Web Search & Retrieval Infrastructure  
+**#3 Selected for Mintlify OSS Program** — Official OSS Partner · Docs Powered by Mintlify
+</Note>
+
+**Liate** (**`LOOA` — Liate Object-Oriented Agents**, by **OpenLiate**) is the **Open Source Platform for Headless AI Agents** — 5-Layer Architecture powered by the Agent Unified Module (`AUM`) & `OM` runtime. **1 Class = 1 AI Agent (`OO Agents` / `OOP Agents`) · Bring Any Framework, Any Cloud.** Wire client databases, SOP runbooks, and MCP servers onto any cloud with `Class = Agent` in TypeScript, Python, or `agent.json`, and run via CLI, HTTP/SSE, A2A, or Edge WASM with zero vendor lock-in.
+
+```
+Open Source Platform for Headless AI Agents.
+5-Layer Architecture across L[llm] · I[integration] · A[agent] · T[tools] · E[environment] · Class = Agent.
+```
+
+---
+
+## The Mathematical Inspiration: The LIATE Rule
+
+In calculus, the **LIATE Rule** is the universal mnemonic used to break down complex mathematical integration by parts:
+
+> *"Don't build AI agents. Integrate by parts."*
+
+Just as the LIATE rule breaks down complex equations into solvable components, Liate decomposes agent engineering into 5 manageable layers:
+
+| Calculus LIATE Rule (Origin) | Liate Layer (Canonical Syntax) |
+| :--- | :--- |
+| **`L`** — Logarithmic | **`llm`** — Large Models Layer (Sarvam AI 105B/2B, Ollama, Cloud LLMs) |
+| **`I`** — Inverse Trigonometric | **`integration`** — Integration & Memory Layer (Knowledge, Sessions, State, Postgres) |
+| **`A`** — Algebraic | **`agent`** — Agent Harness Layer (ReAct Reasoning Loop, maxSteps guardrails) |
+| **`T`** — Trigonometric | **`tools`** — Tools & MCP Layer (Aadhaar & PAN verification, Stdio/HTTP MCP) |
+| **`E`** — Exponential | **`environment`** — Environment & Sandbox Layer (Secrets, Safe `$VAR`, Guardrails) |
+
+---
+
+## NVIDIA 5-Element Alignment
+
+On stage, **NVIDIA CEO Jensen Huang** demonstrated that an AI Agent is fundamentally comprised of 5 foundational elements: **Model, Knowledge, Harness, Tools, and Sandbox**. 
+
+Liate provides a direct, 1-to-1 implementation of this architecture in **5 readable layers** (`llm`, `integration`, `agent`, `tools`, `environment` — with optional 1-letter shorthand `L`, `I`, `A`, `T`, `E`):
+
+```jsonc agent.json
+{
+  "llm": "sarvam/sarvam-105b",                      // llm: Cloud & local LLM routing
+  "integration": { "memory": "sessions/my-agent" }, // integration: Session history & database state
+  "agent": { "name": "analyst", "maxSteps": 10 },   // agent: ReAct, Workflow, DAG, Graph & Plan
+  "tools": {                                        // tools: Model Context Protocol (MCP v2)
+    "fetch": { "command": "uvx", "args": ["mcp-server-fetch"], "tools": ["*"] }
+  },
+  "environment": { "SARVAM_API_KEY": "$SARVAM_API_KEY" } // environment: Secret isolation & guardrails
+}
+```
+
+---
+
+## Core Architecture
+
+<CardGroup cols={2}>
+  <Card title="Self-Hosted AI Runtime" icon="shield-check">
+    Run AI agents locally on Bun, Node.js, Deno, Python, or in your own containers and edge runtimes with zero vendor lock-in.
+  </Card>
+  <Card title="Object-Oriented Architecture" icon="box">
+    Define agents as standard classes with isolated state, memory, tools, and execution loops.
+  </Card>
+  <Card title="Liate API Protocol" icon="server">
+    Instantly serve any agent class as a high-performance HTTP endpoint with monotonic UUIDv7 session tracking.
+  </Card>
+  <Card title="Model Context Protocol (MCP v2)" icon="plug">
+    Native support for local stdio (npx/uvx) and remote HTTP/SSE servers with dynamic tool schema registration.
+  </Card>
+</CardGroup>
+
+---
+
+## Getting Started
+
+<CardGroup cols={2}>
+  <Card title="Quickstart Guide" icon="bolt" href="/quickstart">
+    Run your first agent in under 10 seconds with Bun and the CLI.
+  </Card>
+  <Card title="The Doctrine" icon="book-open" href="/doctrine">
+    Learn the object-oriented design patterns powering Liate.
+  </Card>
+  <Card title="Agent Unified Module (AUM)" icon="file-code" href="/runtime/module">
+    Explore the `agent.json` declarative specification.
+  </Card>
+  <Card title="Liate API HTTP Server" icon="server" href="/runtime/api">
+    Serve any agent class over HTTP, SSE streaming, and A2A endpoints.
+  </Card>
+</CardGroup>

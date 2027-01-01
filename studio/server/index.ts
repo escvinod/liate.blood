@@ -18,7 +18,7 @@ import {
   saveSkillContent,
   searchSkillsSh,
 } from './skills';
-import { listHubAgents, readAgentManifest, writeAgentManifest } from './manifests';
+import { listHubAgents, readAgentManifest, writeAgentManifest } from './agents';
 import { getRealModels } from './models';
 import { discoverA2AAgent, sendA2AMessage } from './a2a';
 import {
@@ -223,7 +223,7 @@ app.post('/api/models', async (c) => {
   });
 });
 
-// List all hub/agents/*/liate.json manifests directly from disk
+// List all hub/agents/*/agent.json manifests directly from disk
 app.get('/api/hub/agents', (c) => {
   const agents = listHubAgents();
   return c.json({

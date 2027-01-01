@@ -1,0 +1,165 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "almond",
+  "name": "liate",
+  "appearance": {
+    "default": "light",
+    "strict": false
+  },
+  "colors": {
+    "primary": "#081FF6",
+    "light": "#081FF6",
+    "dark": "#0A0A0A"
+  },
+  "background": {
+    "color": {
+      "light": "#FFFFFF",
+      "dark": "#0A0A0A"
+    }
+  },
+  "fonts": {
+    "family": "General Sans"
+  },
+  "favicon": {
+    "light": "/favicon-light.svg",
+    "dark": "/favicon-dark.svg"
+  },
+  "logo": {
+    "light": "/logo/light.svg",
+    "dark": "/logo/dark.svg",
+    "href": "https://liate.dev"
+  },
+  "banner": {
+    "content": "Liate v0.6.1 is live — A code-first AI agent studio written in Blood. [Read the release notes.](/changelog/release-history)",
+    "dismissible": true
+  },
+  "icons": {
+    "library": "lucide"
+  },
+  "contextual": {
+    "options": [
+      "copy",
+      "view",
+      "chatgpt",
+      "claude",
+      "cursor",
+      "vscode"
+    ]
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "Website",
+        "href": "https://liate.dev"
+      }
+    ],
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/escvinod/liate.blood"
+    }
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "icon": "book-open",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "index",
+              "introduction",
+              "quickstart",
+              "doctrine"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "layers/overview",
+              "layers/large-models",
+              "layers/integration-memory",
+              "layers/agent-loop",
+              "layers/tools-mcp",
+              "layers/environment-sandbox",
+              "architecture/liate-filesystem"
+            ]
+          },
+          {
+            "group": "Runtime",
+            "pages": [
+              "runtime/module",
+              "runtime/hub",
+              "runtime/edge-wasm",
+              "runtime/docker"
+            ]
+          },
+          {
+            "group": "Orchestration",
+            "pages": [
+              "framework/multi-agent",
+              "runtime/workflows-cron",
+              "runtime/a2a"
+            ]
+          },
+          {
+            "group": "API",
+            "pages": [
+              "runtime/api",
+              "api-reference/introduction",
+              "api-reference/run",
+              "api-reference/agents",
+              "api-reference/health"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "icon": "code",
+        "groups": [
+          {
+            "group": "Endpoints",
+            "pages": [
+              "api-reference/introduction",
+              "api-reference/run",
+              "api-reference/agents",
+              "api-reference/health"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Changelog",
+        "icon": "history",
+        "groups": [
+          {
+            "group": "Releases",
+            "pages": [
+              "changelog/release-history"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Blog",
+        "icon": "newspaper",
+        "groups": [
+          {
+            "group": "Articles",
+            "pages": [
+              "blog/announcing-openliate",
+              "blog/mathematical-agent-decomposition"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "footer": {
+    "socials": {
+      "x": "https://x.com/openliate",
+      "github": "https://github.com/escvinod/liate.blood"
+    }
+  }
+}

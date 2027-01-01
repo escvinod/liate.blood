@@ -1,32 +1,41 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/liate-logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/liate-logo-light.svg">
+  <img alt="liate.blood" src="assets/liate-logo-dark.svg" height="44">
+</picture>
+
 # liate.blood
 
 **A code-first AI agent studio written in [Blood](https://github.com/anomalyco/blood).**
 
-[Quickstart](#quickstart) · [Benchmarks](bench/BLOOD_VS_CPP.md) · [Agent spec](#define-an-agent-agentjson--agent_namejson-or-agentblood--agent_nameblood) · [CLI & MCP](#cli-targetliateexe) · [Hub](hub/agents) · [Roadmap](ROADMAP.md)
+[Quickstart](#quickstart) · [Benchmarks](bench/BLOOD_VS_CPP.md) · [Agent spec](#define-an-agent-agentjson--agent_namejson-or-agentblood--agent_nameblood) · [Studio](#studio-and-edge-deploy) · [Hub](hub/agents) · [Roadmap](ROADMAP.md)
 
 </div>
 
 > [!WARNING]
 > **liate.blood is early beta (`0.6.1`)** and will change a lot, with no backward compatibility before `1.0`. It targets [Blood](https://github.com/anomalyco/blood) `0.0.28` (`caps: []`, `0` `unsafe`). Outbound HTTPS uses OS `curl` locally and Cloudflare Workers' audited `fetch()` at the edge — never Blood's unaudited `pkg/tls`.
 
-Open-source, self-hosted AI agent studio **built for FDEs and AI Agent Builders** (`Liate 2027 · v0.6.1 · ReWritten in Blood`). Declare agents in 5-line **L·I·A·T·E** (`llm` · `integration` · `agent` · `tools` · `environment`), bring your own **Mastra, Vercel Eve, LangGraph, or A2A v1.0** agent, run everything on a `268.9 KiB` raw / `97.5 KiB` gz zero-import Cloudflare Wasm core or a `2.02 MiB` local binary with 40 MCP tools, and share read-only Agent Pages with clients — `0` telemetry, `0` per-agent `node_modules`.
+Open-source, self-hosted AI agent studio **built for FDEs and AI Agent Builders** (`Liate 2027 · v0.6.1 · ReWritten in Blood`). Declare agents in 5-line **L·I·A·T·E** (`llm` · `integration` · `agent` · `tools` · `environment`), bring your own **Mastra, Vercel Eve, LangGraph, or A2A v1.0** agent, run everything on a `268.9 KiB` raw / `97.5 KiB` gz zero-import Cloudflare Wasm core inside the dark-mode **Studio**, and share read-only Agent Pages with clients — `0` telemetry, `0` per-agent `node_modules`.
 
-<p>
+<p align="center">
   <a href="https://docs.liate.dev"><img src="https://img.shields.io/badge/Docs_Powered_by-Mintlify_(docs.liate.dev)-white?logo=mintlify&logoColor=18E299&labelColor=black&style=flat-square" alt="Docs Powered by Mintlify"></a>
-  <a href="https://github.com/escvinod/liate.blood/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-white?labelColor=black&style=flat-square" alt="License: MIT"></a>
   <a href="https://sarvam.ai"><img src="https://raw.githubusercontent.com/escvinod/liate.blood/main/assets/sarvam-badge.svg" alt="Powered by Sarvam AI Startup Program"></a>
   <a href="https://exa.ai"><img src="https://raw.githubusercontent.com/escvinod/liate.blood/main/assets/exa-badge.svg" alt="Powered by Exa.ai Startup Program"></a>
   <a href="https://mintlify.com"><img src="https://raw.githubusercontent.com/escvinod/liate.blood/main/assets/mintlify-badge.svg" alt="Powered by Mintlify OSS Program"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/escvinod/liate.blood/releases/tag/v0.6.1"><img src="https://img.shields.io/badge/version-v0.6.1-white?labelColor=black&style=flat-square" alt="v0.6.1"></a>
   <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.28-white?labelColor=black&style=flat-square" alt="Blood 0.0.28"></a>
   <img src="https://img.shields.io/badge/Wasm-97.5_KiB_gz_(0_imports)-white?labelColor=black&style=flat-square" alt="Wasm 97.5 KiB gzip, 0 imports">
   <img src="https://img.shields.io/badge/Telemetry-0-white?labelColor=black&style=flat-square" alt="0 telemetry">
+  <a href="https://github.com/escvinod/liate.blood/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-white?labelColor=black&style=flat-square" alt="License: MIT"></a>
 </p>
 
-<p>
-  <a href="spec/LIATE_JSON.md"><img src="https://img.shields.io/badge/Agent_Architecture-AUM_(Agent_Unified_Module)-white?labelColor=black&style=flat-square" alt="Agent Unified Module (AUM)"></a>
+<p align="center">
+  <a href="docs/spec.md"><img src="https://img.shields.io/badge/Agent_Architecture-AUM_(Agent_Unified_Module)-white?labelColor=black&style=flat-square" alt="Agent Unified Module (AUM)"></a>
   <a href="#measured-scoreboard-blood-0028-excl-llm-api-latency"><img src="https://img.shields.io/badge/Core_Runtime_Engine-OM_(Orchestration_Module)-white?labelColor=black&style=flat-square" alt="Core Runtime Engine: OM (Orchestration Module)"></a>
 </p>
 
@@ -35,17 +44,25 @@ Open-source, self-hosted AI agent studio **built for FDEs and AI Agent Builders*
 > **#3 Selected for Mintlify OSS Program** — Official OSS Partner · Docs Powered by Mintlify  
 > Built solo by **[Esc Vinod](https://github.com/escvinod)** (`@escvinod`) · Bengaluru, India  
 
-Every agent follows the 5-layer **LIATE** architecture:
+## 5 Elements of an Agent (NVIDIA Keynote 2026 -> `L·I·A·T·E`)
+
+In the **NVIDIA Keynote 2026**, CEO Jensen Huang defined the five foundational elements of an autonomous agent:
+
+> *"AI Factories Produce Intelligence. Agents Put Intelligence to Work... Model, Knowledge, Tools, Sandbox, Harness — These are the five elements of an agent."*
+
+Liate maps **1-to-1** to this 5-element architecture in pure `caps: []` Blood:
 
 ```text
 llm  ->  integration  ->  agent  ->  tools  ->  environment
 ```
 
-- **`llm`** — 10-provider dynamic registry (`OpenRouter`, `Vercel AI Gateway`, `Neon AI Gateway`, `Cloudflare Workers AI`, `Sarvam AI v2`, `OpenAI`, `Anthropic`, `Groq`, `Deepgram`, `Ollama`), `MODEL_AUTO` (`"auto"`) discovery, generic OpenAI/Anthropic/Cloudflare reply parsing, SSE delta accumulator, step/token budgets, and pure `service Llm`.
-- **`integration`** — Confined `knowledge`/`context`/`SKILL.md` loader, `KnowledgeManager` (exact-word lexical + cosine vector search), and pure `service MemoryStore` / `service KnowledgeSource`.
-- **`agent`** — Identity, secret/length guardrails, single-use `linear struct ApprovalToken`, static graph verification (incl. duplicate node checks) + Mermaid `stateDiagram-v2`, ReAct loop guard, Google A2A v1.0, and `run_react_node`.
-- **`tools`** — `Builtin` (safe recursive-descent `math`), `McpStdio`, `McpHttp`, and `WorkerBinding` registry, least-privilege grants, target checks, `mcp.oauth` (RFC 8707/9728/6750), and pure `service ToolHost`.
-- **`environment`** — Deny-by-default boundary-aware FS allowlists, case-insensitive net host allowlists, JSONL traces for `$0` replay, `Tracer` percentiles + OTLP JSON export (`--otlp`), and pure `service TraceLog`.
+| 5 Elements (NVIDIA Keynote 2026) | Liate Layer (`L·I·A·T·E`) | Pure Blood Core | Role |
+| --- | --- | --- | --- |
+| **[1] Model** | **`llm`** (`L`) | `src/llm/` | 10-provider dynamic registry (`OpenRouter`, `Vercel AI Gateway`, `Neon AI Gateway`, `Cloudflare Workers AI`, `Sarvam AI v2`, `OpenAI`, `Anthropic`, `Groq`, `Deepgram`, `Ollama`), `MODEL_AUTO`, SSE delta accumulator, step/token budgets, and pure `service Llm` |
+| **[2] Knowledge** | **`integration`** (`I`) | `src/integration/` | Confined `knowledge`/`context`/`SKILL.md` loader, `KnowledgeManager` (exact-word lexical + cosine vector search), and pure `service MemoryStore` / `service KnowledgeSource` |
+| **[3] Harness** | **`agent`** (`A`) | `src/agent/` | Identity, secret/length guardrails, single-use `linear struct ApprovalToken`, static graph verification + Mermaid `stateDiagram-v2`, ReAct loop guard, Google A2A v1.0, and `run_react_node` |
+| **[4] Tools** | **`tools`** (`T`) | `src/tools/` | `Builtin` (safe recursive-descent `math`), `McpStdio`, `McpHttp`, and `WorkerBinding` registry, least-privilege grants, `mcp.oauth` (RFC 8707/9728/6750), and pure `service ToolHost` |
+| **[5] Sandbox** | **`environment`** (`E`) | `src/environment/` | Deny-by-default boundary-aware FS allowlists, case-insensitive net host allowlists, JSONL traces for `$0` replay, `Tracer` percentiles + OTLP JSON export (`--otlp`), and pure `service TraceLog` |
 
 > **Naming rule:** Individual agents are `<agent_name>.json`, `agent.json`, `<agent_name>.blood`, or `agent.blood`. Root `liate.json` is strictly the Git-native multi-agent deploy manifest (`"agents": [...]`).  
 > *Pre-alpha Blood `0.0.28`. Outbound HTTPS uses system `curl` (OS TLS, with Windows Schannel offline-revocation best-effort retry) locally and Cloudflare Workers' audited `fetch()` TLS at the edge — never Blood's unaudited `pkg/tls`.*
@@ -59,17 +76,20 @@ Every agent declares the exact same 5-layer **L·I·A·T·E** spine (`llm` · `i
 ```json
 {
   "specVersion": "1.0",
-  "llm": { "fast": "cloudflare/auto", "default": "cloudflare/auto" },
-  "integration": { "memory": "sessions/heart" },
+  "llm": { "fast": "cloudflare/auto", "default": "sarvam/sarvam-105b" },
+  "integration": { "memory": "sessions/time-agent", "skills": ["./skills.md"] },
   "agent": {
-    "name": "heart",
+    "name": "time-agent",
     "version": "0.6.1",
-    "intent": "You are a concise headless AI agent running on LIATE. Reply in one short sentence.",
-    "maxSteps": 4,
+    "intent": "Autonomous headless agent with real MCP tool execution and guarded state.",
+    "maxSteps": 10,
     "strategy": "react"
   },
-  "tools": [],
-  "environment": { "target": "cloudflare-workers", "CLOUDFLARE_API_TOKEN": "$CLOUDFLARE_API_TOKEN" }
+  "tools": {
+    "time": { "command": "uvx", "args": ["mcp-server-time"], "tools": ["get_current_time"] },
+    "exa":  { "url": "https://mcp.exa.ai/mcp", "tools": ["*"] }
+  },
+  "environment": { "target": "cloudflare-workers", "SARVAM_API_KEY": "$SARVAM_API_KEY" }
 }
 ```
 
@@ -147,55 +167,23 @@ Full report: [bench/BLOOD_VS_CPP.md](bench/BLOOD_VS_CPP.md) (same host: `i5-1350
 
 *\*`liate.cpp`'s `liate.wasm` is the prebuilt Rust WASM core retained in that repo.*
 
-See [spec/LIATE_JSON.md](spec/LIATE_JSON.md) for the `liate.json` + `<agent>.json` (AUM `v1.0`) + `SKILL.md` specification.
+See [docs/spec.md](docs/spec.md) for the `liate.json` + `<agent>.json` (AUM `v1.0`) + `SKILL.md` specification.
 
-## CLI (`target/liate.exe`)
+## Studio and Edge Deploy
+
+Day 1 focuses strictly on **Engine + Studio** — no heavy CLI or 40-tool MCP wrapper required.
 
 ```sh
-liate check           <agent.blood|agent.json|liate.json>
-liate aum-check       <agent.json>
-liate aum-plan        <agent.json> [--model-tag <tag>]
-liate a2a-card        <agent.blood|agent.json> [--base-url <url>]
-liate a2a-send        <url> --input "<text>"
-liate oauth-discover  <mcp_url>
-liate oauth-challenge <www_authenticate_header>
-liate agents          <list|get|create|update|delete> [name] [--dir <dir>] [--model <m>] [--intent <i>] [--json <raw>]
-liate skills          <find|list|get|add|update|delete> [id/query] [--limit N] [--content <md>] [--refresh]
-liate mcp             [find|list|get|add|update|delete] [name/query] [--limit N] [--json <raw>]   # no args starts 40-tool stdio MCP server
-liate graph           <agent.blood>
-liate models          <agent.blood|agent.json> [--refresh]
-liate run             <agent.blood|agent.json> --input "<prompt>" [--model <provider>/<model>] [--model-tag <tag>] [--trace <path>] [--refresh-models]
-liate mcp-call        <agent.blood|agent.json> <tool_server> <method> [params_json]
-liate math            "<expression>"
-liate redact          <text>
-liate extract-json    <text>
-liate replay          <trace.jsonl> [--otlp]
-liate cache           [clear]
+# 1. Run Studio locally (dark-mode Agent Page + Hub showcase agents)
+cd studio && bun install && bun run dev
+
+# 2. Deploy Engine + Studio to Cloudflare Workers (zero-import Blood Wasm)
+cd targets/cloudflare && npx wrangler deploy
 ```
 
-### Use Inside Any IDE (Claude Desktop, Antigravity, Claude Code, Cursor)
-
-One `2.02 MiB` binary serves **40 pure-LIATE MCP tools** (full CRUD across `agents`, `skills`, and `mcp`, `attach_skill`/`attach_mcp`, `run`, `mcp_call`, `models`, `providers_list`, `aum_plan`, `aum_dag`, `a2a_card`, `a2a_send`, `oauth_discover`, `oauth_challenge`, `math`, `redact`, `extract_json`, `check_agent`, `graph`, `check_input`, `replay`, `replay_otlp`, `cache_status`, `cache_clear`) over local stdio MCP — zero `node_modules/`, zero custom UI required:
-
-```json
-{
-  "mcpServers": {
-    "liate": {
-      "command": "C:/path/to/liate.exe",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-### Live ReAct MCP Proof (Zero Hardcoded Tools or Models)
-
-Verified live through one `liate.exe` binary across all three transports (multi-step `--trace` replay, `LoopGuard`, secret redaction, `~/.liate/mcp.json` cache):
-
-- **`uvx` stdio MCP (`time-agent`):** `tools/list` cached at **`33 ms`** (from `5,599 ms` cold) · live 3-step loop: `step 1` LLM `tool_calls->execute` → `step 2` `get_current_time` (`tool_ok`, `Asia/Kolkata`) → `step 3` `finish->END` (`2,291` tok).
-- **`npx` Windows stdio MCP (`@modelcontextprotocol/server-memory`):** auto-wrapped via `cmd.exe /C npx.cmd` · `tools/list` returned **`15,774` B** schema cleanly (`exit=0`).
-- **Streamable HTTP / SSE MCP `2026-07-28` (`email-agent-new`):** `$VAR` header expansion + `Mcp-Name` header + SSE JSON-RPC unwrap · live 3-step loop: `step 1` LLM `tool_calls->execute` → `step 2` `list_inboxes` (`tool_ok`) → `step 3` `finish->END` (`5,643` tok).
-- **Guardrail:** fails closed if a model prints raw `<function=...>` text without executing a real `tool_call`.
+Prebuilt engine artifacts are bundled in [`studio/engine/`](studio/engine/README.md):
+- `studio/engine/liate.wasm` — `275,357 B` (`268.9 KiB` raw / `97.5 KiB` gz, **`0` host imports**) for Cloudflare Workers
+- `studio/engine/liate.exe` — `2.02 MiB` prebuilt local runtime binary
 
 ## Quickstart
 
@@ -206,35 +194,25 @@ blood lint
 blood test --engine vm
 blood build liate.wasm.root -o target/liate.wasm --emit cdylib --target wasm32-unknown-unknown
 node targets/cloudflare/smoke.mjs
-blood build liate_cli.main -o target/liate.exe
-```
-
-Run an agent locally:
-
-```sh
-./target/liate.exe check examples/a2a_agent/agent.json
-./target/liate.exe models examples/a2a_agent/agent.json
-./target/liate.exe run examples/a2a_agent/agent.json --input "Say hi in one short sentence." --trace target/traces/demo.jsonl
-./target/liate.exe replay target/traces/demo.jsonl --otlp
 ```
 
 ## Layout
 
 ```text
 liate.blood/
-├── workspace.blood              # toolchain: "0.0.28"; members: src, wasm, cli, examples/repo_analyst, lab
+├── workspace.blood              # toolchain: "0.0.28"; members: src, wasm, examples/repo_analyst, lab
 ├── blood-lint.json              # {"lexicon": true, "allow": []}
 ├── .env.example                 # Provider env var names only (zero secrets)
-├── LICENSE                      # MIT
-├── src/                         # Pure Blood core (caps: []): llm, integration, environment, tools, agent, aum, om
+├── LICENSE                      # MIT (Esc Vinod)
+├── src/                         # Pure Blood engine (caps: []): llm, integration, environment, tools, agent, aum, om
 ├── wasm/                        # Freestanding zero-import wasm32-unknown-unknown exports
-├── cli/                         # Modular CLI: liate, spec, http_client, agents, skills, registry, tools, integration, runner, mcp_server
-├── spec/                        # LIATE_JSON.md (liate.json + AUM v1.0 + SKILL.md spec)
-├── bench/                       # Reproducible benchmark harness & latest.json receipts
-├── skills/liate/                # SKILL.md for agentic coding tools
+├── studio/                      # Dark-mode AI Agent Studio + bundled studio/engine/
+├── hub/agents/                  # 5 curated zero-secret showcase agents (agent.json)
+├── docs/                        # architecture.md, benchmarks.md, security.md, spec.md
+├── bench/                       # Reproducible benchmark harness & BLOOD_VS_CPP.md
 ├── examples/                    # repo_analyst/ (.blood) & a2a_agent/ (agent.json + liate.json)
 ├── lab/                         # cf.blood, coder.blood, mail.blood, time.blood
-└── targets/cloudflare/          # Thin Workers bridge + smoke test + wrangler.toml
+└── targets/cloudflare/          # Workers Assets + Blood Wasm bridge + smoke test + wrangler.toml
 ```
 
 ## License

@@ -1,0 +1,144 @@
+---
+title: "Quickstart"
+description: "Run autonomous agents locally and launch the Liate API server in under 10 seconds"
+icon: "bolt"
+---
+
+## Prerequisites
+
+Liate runs on [Bun](https://bun.sh) for fast startup and native TypeScript execution.
+
+```bash
+# Verify Bun is installed
+bun --version
+```
+
+---
+
+## 1. Installation
+
+| Role | TypeScript / JavaScript | Python |
+| :--- | :--- | :--- |
+| **CLI & Global Install** | `npm install -g openliate` | `pip install openliate` |
+| **Agentic App / Product SDK** *(Build on Top of Liate)* | `npm install @openliate/liate` | `pip install liate` |
+
+<Tip>
+**Run & Deploy:** Install `openliate` globally (`npm` or `pip`).  
+**Build Agentic Apps & Products:** Import `@openliate/liate` (TypeScript) or `liate` (Python) directly inside your codebase.
+</Tip>
+
+<CodeGroup>
+```powershell 1-Click (Windows)
+powershell -c "irm https://liate.dev/install.ps1 | iex"
+```
+
+```bash 1-Click (macOS/Linux)
+curl -fsSL https://liate.dev/install.sh | bash
+```
+
+```bash npm CLI (Global)
+npm install -g openliate
+```
+
+```bash npm SDK (App)
+npm install @openliate/liate
+```
+
+```bash Bun (Global)
+bun add -g openliate
+```
+
+```bash Python CLI (PyPI)
+pip install openliate
+```
+
+```bash Python SDK (App)
+pip install liate
+```
+
+```bash Local Clone
+ OpenLiate
+bun install
+```
+</CodeGroup>
+
+---
+
+## 2. Setting Up Your Environment
+
+Create a `.env` file or export your Sarvam AI key:
+
+```bash
+export SARVAM_API_KEY="your-sarvam-api-key"
+```
+
+Or configure it persistently using the CLI:
+
+```bash
+liate key set SARVAM_API_KEY="your-sarvam-api-key"
+```
+
+---
+
+## 3. The `agent.json` Module
+
+Liate defines agents in an `agent.json` module following 5 clear layers (`llm`, `integration`, `agent`, `tools`, `environment` — optional 1-letter `L`, `I`, `A`, `T`, `E` shorthand also works):
+
+```json agent.json
+{
+  "llm": "sarvam/sarvam-105b",
+  "integration": {
+    "memory": "sessions/my-agent"
+  },
+  "agent": {
+    "name": "my_agent",
+    "version": "1.0.0",
+    "intent": "Autonomous assistant for research and identity verification",
+    "maxSteps": 5
+  },
+  "tools": [
+    "mcp:fetch",
+    "verify_identity"
+  ],
+  "environment": {
+    "SARVAM_API_KEY": "$SARVAM_API_KEY"
+  }
+}
+```
+
+---
+
+## 4. Run the Agent Locally
+
+Execute your agent directly using the CLI:
+
+```bash
+liate run agent.json "Verify PAN ABCDE1234F and check if format is valid"
+```
+
+You can also run pre-packaged agents directly from the **Liate Hub** by name:
+
+```bash
+liate run identity-agent "Validate Aadhaar 367598345210"
+liate run research-agent "Fetch https://liate.dev and summarize"
+```
+
+---
+
+## 5. Launch the Liate API HTTP Server
+
+Start the headless **Liate API (Agent Protocol Interface)** server on port 7071:
+
+```bash
+liate serve --port 7071
+```
+
+Now invoke your agent from any application via HTTP:
+
+```bash
+curl -X POST http://localhost:7071/run \
+  -H "Content-Type: application/json" \
+  -d '{
+    "input": "Introduce yourself in one sentence and say Namaste"
+  }'
+```

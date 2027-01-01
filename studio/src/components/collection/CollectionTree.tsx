@@ -365,7 +365,7 @@ export const CollectionTree: React.FC = () => {
         const parsed: AgentSpec[] = [];
         for (const item of json.agents) {
           try {
-            const spec = parseLiateJson(JSON.stringify(item.manifest), `${item.slug}/liate.json`);
+            const spec = parseLiateJson(JSON.stringify(item.manifest), `${item.slug}/agent.json`);
             parsed.push({
               ...spec,
               id: `runtime-${item.slug}`,

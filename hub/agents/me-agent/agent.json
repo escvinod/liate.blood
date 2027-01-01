@@ -1,0 +1,17 @@
+{
+  "spec": "liate/v1",
+  "A": {
+    "name": "me-agent",
+    "version": "1.0.1",
+    "intent": "Practical AI assistant powered by Vercel Eve",
+    "a2a": {
+      "url": "https://your-agent.example.com/eve/v1/a2a",
+      "cardUrl": "https://your-agent.example.com/.well-known/agent-card.json",
+      "protocolVersion": "1.0",
+      "protocolBinding": "JSONRPC"
+    }
+  },
+  "E": {
+    "LIATE_A2A_TOKEN": "$LIATE_A2A_TOKEN"
+  }
+}

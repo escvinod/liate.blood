@@ -1,0 +1,75 @@
+---
+title: "The Liate Hub (23 Agents)"
+description: "23 live-verified Physical AI, FDE, Indic, Voice, OOP SDK, Multi-Agent, and Multi-Model agents in hub/agents"
+icon: "shapes"
+---
+
+## Overview
+
+The **Liate Hub** (`hub/agents/`) is Liate's local registry of **production & device agents**. Every hub agent follows the 5-layer specification using lowercase **`llm · integration · agent · tools · environment`** properties (`agent.json` and/or OOP `class extends liate` in `agent.ts` — optional 1-letter `L · I · A · T · E` shorthand also works) and uses real tools, databases, APIs, and hardware — zero simulated mocks.
+
+---
+
+## 1. Physical AI & Local Device Agents (5)
+
+| Agent | Runtime / MCP | What It Controls |
+| :--- | :--- | :--- |
+| `phoneyaan-agent` | `./mcp_android.py` (ADB) | Physical Android device: live PNG screenshot, UI XML hierarchy (`uiautomator`), tap, type, keys, launch apps |
+| `photographer-agent` | `uv run --with opencv-python ./camera_mcp.py` | Physical laptop webcam capture to JPEG |
+| `screen-agent` | `./screen_mcp.py` (PowerShell GDI) | Desktop PNG screen capture |
+| `system-agent` | `./system_mcp.py` | Local OS app launch, sleep, and system control |
+| `scheduler-agent` | `./scheduler_tool.py` + `./daemon.py` | SQLite-backed cron job management |
+
+---
+
+## 2. FDE, Multi-Agent & Enterprise OOP Agents (`class extends liate`) (7)
+
+| Agent | OOP Class (`agent.ts`) | Backend / Capability |
+| :--- | :--- | :--- |
+| `cold-chain-agent` | `ColdChainAgent` | **Cold-Chain FDE Incident Controller** — live SQLite IoT telemetry (`server.py`) + SOP enforcement (`sop.md`) |
+| `multi-agent` | `SarvamMultiAgentTeam` | **Multi-Agent Supervisor Team** — `CodebaseInspectorAgent` (`builtin:fs`), `SpecValidatorAgent`, `TechnicalBriefWriterAgent`, shared blackboard |
+| `supabase-dba-agent` | `SupabaseLibAgent` | Live PostgreSQL (`DATABASE_URL`) & Supabase REST/Auth/Storage administration |
+| `welcome-sms-agent` | `WelcomeSmsAgent` | Live PostgreSQL onboarding + Sarvam `mayura:v1` Indic translation + Twilio REST SMS |
+| `zod-guard-agent` | `ZodLibAgent` | Strict Zod payload, email, and payment validation |
+| `docgyan-agent` | `DocGyanAgent` | Liate docs & code intelligence via `uvx mcp-server-fetch` |
+| `langchain-agent` | `LangChainLibAgent` | Pure-TS recursive text splitting, prompt templates, and RAG document indexing |
+
+---
+
+## 3. Indic, Voice & Domain Agents (7)
+
+| Agent | Provider / MCP | Purpose |
+| :--- | :--- | :--- |
+| `sarvam-agent` | `sarvam/sarvam-105b` + `uvx sarvam-mcp` | Indic AI assistant |
+| `gnani-agent` | `gnani/timbre-v3.0` (`client.tts()`) | Indic Voice & Text-to-Speech synthesis |
+| `deepgram-agent` | `deepgram-in/aura-2-thalia-en` | Deepgram Aura-2 TTS & Nova-3 STT with India data residency (`api.in.deepgram.com`) |
+| `prism-agent` | `sarvam/sarvam-prism` (`/v2/systemone`) | High-speed System-1 security & anomaly decisioning |
+| `railyaan-agent` | `mcp-remote` + `skills.md` | Indian Railways (IRCTC) intelligence |
+| `agentyaan-agent` | `mcp-remote` + `skills.md` | Satellite & space tracking agent |
+| `raksha-agent` | `sarvam/sarvam-105b` + `skills.md` | Disaster response & safety assistant |
+
+---
+
+## 4. Multi-Model & Gateway Starters (4)
+
+| Agent | Model / Gateway | Purpose |
+| :--- | :--- | :--- |
+| `multi-model-agent` | `MultiModelMap` (`default`, `fast`, `reason`) | Named model-tag routing inside Layer `llm` |
+| `neon-agent` | `neon/gpt-5-4-nano` | Neon AI Gateway routing with SSE support |
+| `openrouter-agent` | `openrouter/nvidia/nemotron-3.5-lightning:free` | OpenRouter 469+ model gateway |
+| `ollama-agent` | `ollama/gemma4:e2b` | Local GPU inference via Ollama |
+
+---
+
+## Running Hub Agents
+
+```bash
+# Run any hub agent by folder directory
+cd hub/agents/cold-chain-agent
+bun --env-file=../../../.env run ../../../src/cli/index.ts run ./agent.json "Check telemetry for TRK-101"
+
+# Or via liate.load() in TypeScript
+import { liate } from "@openliate/liate";
+const agent = await liate.load("hub/agents/multi-model-agent");
+const result = await agent.run("Hello from Liate!");
+```

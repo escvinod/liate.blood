@@ -1,0 +1,68 @@
+---
+title: "agent — Harness, Skills & Sub-Agents"
+description: "Autonomous ReAct loop, skills.sh integration, agent.subAgents, and AI Agent Version Control"
+icon: "repeat"
+---
+
+## Overview
+
+Layer **`agent`** *(or shorthand `A`)* in `src/layers/agent/` defines the agent's identity, reasoning loop, skills, sub-agent orchestration, and version control:
+- `harness/agent.ts` — `Agent` / `Harness` / `AgentHarness`
+- `loop/react.ts` — `ReActLoop` (Thought → Action → Observation → Final Answer + live SSE streaming)
+- `skills/` — `SkillResolver` + `sources/` (`local.ts`, `https.ts`, `skills-sh.ts`, `github.ts`)
+- `orchestration/subagent.ts` — `SubAgentRunner` (`agent.subAgents`)
+- `versioning/` — `AgentVersionControl` (`commit`, `log`, `diff`, `checkout`)
+
+---
+
+## Sub-Agents Under `agent` (`agent.subAgents`)
+
+Sub-agents live cleanly under **`agent`** *(or shorthand `A`)* and reference models in **`llm`** *(or `L`)* via `modelTag` (never duplicating model definitions inside `agent`):
+
+```ts
+export class Coordinator extends liate {
+  llm = { default: "sarvam/sarvam-105b", fast: "groq/qwen/qwen3.8-27b" };
+  agent = {
+    name: "Coordinator",
+    version: "0.5.0",
+    intent: "Delegate research to subagent_researcher and write the final answer.",
+    subAgents: [
+      { name: "researcher", intent: "Gather verified facts.", modelTag: "fast", maxSteps: 3 },
+      { name: "writer", intent: "Summarize clearly.", maxSteps: 2 }
+    ]
+  };
+}
+```
+
+Sub-agents run in isolated `:memory:` sessions — either autonomously as `subagent_<name>` tools inside `ReActLoop` or directly via `agent.run(prompt, { subAgent: "researcher" })`.
+
+---
+
+## Skills (`agent.skills` & `skills.sh`)
+
+Resolve, install, and inject `SKILL.md` instructions (`agentskills.io` folder & YAML frontmatter `name:` convention) from local files/directories (e.g. `./skills/liate`), HTTPS URLs, GitHub, or the `skills.sh` ecosystem:
+
+```bash
+# Install Liate's official agent skill in coding agents (Claude Code, Cursor, Codex)
+npx skills add openliate/liate.cpp
+
+# Or manage skills via Liate CLI
+liate skills find react-best-practices
+liate skills add vercel-labs/skills/find-skills
+liate skills update
+```
+
+For LLM/agent documentation indexing, see `/llms.txt` in both the repository root and [docs.liate.dev/llms.txt](https://docs.liate.dev/llms.txt).
+
+---
+
+## AI Agent Version Control (`AgentVersionControl`)
+
+Track immutable SHA-256 snapshots of an agent's `llm · integration · agent · tools` spec (never storing `environment` secrets):
+
+```ts
+const vc = new AgentVersionControl();
+const v1 = vc.commit(agent.toModule(), { version: "0.1.0", message: "Initial" });
+const diff = vc.diff("Coordinator", "0.1.0", "0.2.0");
+const restored = vc.checkout("Coordinator", "0.1.0");
+```

@@ -1,0 +1,61 @@
+---
+title: "tools — Tools & MCP v2"
+description: "Built-in local tools, direct API-based tools, inline MCP v2 servers, and external Stdio/HTTP MCP"
+icon: "wrench"
+---
+
+## Overview
+
+Layer **`tools`** *(or shorthand `T`)* in `src/layers/tools/` resolves four tool types through `ToolRegistry` (`src/layers/tools/registry/resolver.ts`):
+1. **Built-in Local Tools (`builtin/`)** — `"builtin:datetime"`, `"builtin:math"`, `"builtin:fs"` (`list`, `read`, `stat`, `search`, gated `write`/`mkdir` protected by `.liate` sandbox rules), `"builtin:*"`
+2. **Direct API-Based Tools (`api/`)** — `{ type: "api", name, method, url, headers }` (`createApiTool()`)
+3. **Inline In-Process MCP v2 (`mcp/inline.ts`)** — `{ type: "mcp-inline", name, tools: [...] }` using `@modelcontextprotocol/server` v2
+4. **External MCP v2 Servers (`mcp/stdio.ts`, `mcp/http.ts`, `mcp/server.ts`)** — Stdio (`uvx`, `npx`) & Remote HTTP/SSE with retry/timeout
+
+See [.liate Filesystem & Sandbox](/architecture/liate-filesystem) for full `builtin:fs` arguments, `LIATE_FS_*` controls, and path confinement rules.
+
+---
+
+## Example Mixing All 4 Tool Types in `tools`
+
+```ts
+import { liate } from "@openliate/liate";
+
+export class ToolsAgent extends liate {
+  llm = "groq/qwen/qwen3.8-27b";
+  agent = { name: "ToolsAgent", intent: "Use tools to answer accurately." };
+  tools = [
+    "builtin:datetime",
+    "builtin:math",
+    {
+      type: "api",
+      name: "github_repo",
+      description: "Fetch GitHub repository metadata",
+      method: "GET",
+      url: "https://api.github.com/repos/{owner}/{repo}",
+      headers: { "User-Agent": "Liate-Agent-Runtime" }
+    },
+    {
+      type: "mcp-inline",
+      name: "local-mcp",
+      tools: [
+        {
+          name: "format_badge",
+          description: "Format a release badge",
+          parameters: {
+            type: "object",
+            properties: { project: { type: "string" }, version: { type: "string" } },
+            required: ["project", "version"]
+          },
+          execute: async (a) => `[${a.project} ${a.version}]`
+        }
+      ]
+    },
+    {
+      command: "uvx",
+      args: ["mcp-server-time"],
+      tools: ["get_current_time"]
+    }
+  ];
+}
+```
